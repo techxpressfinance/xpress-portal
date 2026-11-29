@@ -598,6 +598,7 @@ export default function ArrearsRecordModal({
               <AssetIdentifierFields
                 idPrefix="arrears-asset"
                 vinRequired
+                vinCheck={{ applicationId: record?.application_id, excludeKind: 'arrears', excludeId: record?.id }}
                 showErrors={attempted}
                 value={form.identifier}
                 onChange={(next) => set('identifier', next)}

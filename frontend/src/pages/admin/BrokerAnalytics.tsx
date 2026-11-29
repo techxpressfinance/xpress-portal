@@ -6,7 +6,7 @@ import {
 import api from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../components/Toast';
-import { Card, StatCard, DatePicker, Select, EmptyState, ChartSkeleton } from '../../components/ui';
+import { Card, StatCard, DatePicker, EmptyState, ChartSkeleton, SearchSelect } from '../../components/ui';
 import { STATUS_LABEL, STATUS_BADGE, LOAN_TYPE_LABELS } from '../../lib/constants';
 import { fmtMoneyK, relativeTime } from '../../lib/utils';
 import type { ApplicationStatus, BrokerAnalytics, BrokerAnalyticsDeal } from '../../types';
@@ -149,16 +149,17 @@ export default function BrokerAnalyticsPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-end gap-2">
         {isAdmin && (
-          <Select
-            value={brokerId}
-            onChange={(e) => { setBrokerId(e.target.value); setSelectedMonth(null); setSelectedStatus(null); }}
-            className="!h-9 min-w-[160px]"
-          >
-            <option value="">All brokers</option>
-            {brokerOptions.map((b) => (
-              <option key={b.id} value={b.id}>{b.name}</option>
-            ))}
-          </Select>
+          <div className="w-52">
+            <SearchSelect
+              ariaLabel="Broker"
+              className="led-input !h-9 !text-[14px]"
+              options={brokerOptions.map((b) => ({ value: b.id, label: b.name }))}
+              value={brokerId}
+              onChange={(v) => { setBrokerId(v); setSelectedMonth(null); setSelectedStatus(null); }}
+              emptyLabel="All brokers"
+              placeholder="Search brokers…"
+            />
+          </div>
         )}
         <div className="flex items-center gap-1 rounded-xl bg-secondary p-1">
           {periods.map((p) => (

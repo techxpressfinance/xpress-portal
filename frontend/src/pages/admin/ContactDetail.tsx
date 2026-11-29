@@ -4,6 +4,7 @@ import { useParams, Link } from 'react-router-dom';
 import api from '../../api/client';
 import { useToast } from '../../components/Toast';
 import { useConfirm } from '../../hooks/useConfirm';
+import { duplicateEmailOwner, useContactEmailCheck, type EmailOwner } from '../../hooks/useContactEmailCheck';
 import { Card, PageHeader, Button, Badge, Input, Select, Breadcrumbs, DatePicker, DetailSkeleton } from '../../components/ui';
 import { formatDate, getErrorMessage } from '../../lib/utils';
 import { APPLICATION_STATUSES } from '../../types';
@@ -66,6 +67,12 @@ function EditContactModal({ contact, onClose, onSaved }: {
     postcode: contact.postcode ?? '',
     notes: contact.notes ?? '',
   });
+  // One email, one client — a changed email is checked as it's typed.
+  const emailChanged = form.email.trim().toLowerCase() !== (contact.email ?? '').trim().toLowerCase();
+  const liveEmailOwner = useContactEmailCheck(emailChanged ? form.email : '', contact.id);
+  const [serverEmailOwner, setServerEmailOwner] = useState<{ email: string; owner: EmailOwner } | null>(null);
+  const emailOwner = !emailChanged ? null : liveEmailOwner
+    ?? (serverEmailOwner && serverEmailOwner.email === form.email.trim().toLowerCase() ? serverEmailOwner.owner : null);
 
   useEffect(() => {
     firstRef.current?.focus();
@@ -83,6 +90,7 @@ function EditContactModal({ contact, onClose, onSaved }: {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.first_name.trim() || !form.last_name.trim()) return;
+    if (emailOwner) return;
     setSaving(true);
     try {
       const payload: Record<string, string | null> = {};
@@ -93,7 +101,9 @@ function EditContactModal({ contact, onClose, onSaved }: {
       toast('Contact updated', 'success');
       onSaved({ ...contact, ...data });
     } catch (err) {
-      toast(getErrorMessage(err, 'Failed to update contact'), 'error');
+      const owner = duplicateEmailOwner(err);
+      if (owner) setServerEmailOwner({ email: form.email.trim().toLowerCase(), owner });
+      else toast(getErrorMessage(err, 'Failed to update contact'), 'error');
     } finally {
       setSaving(false);
     }
@@ -126,7 +136,14 @@ function EditContactModal({ contact, onClose, onSaved }: {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className={LABEL}>Email</label>
-              <Input type="email" placeholder="email@example.com" {...field('email')} />
+              <Input type="email" placeholder="email@example.com" {...field('email')} className={emailOwner ? '!border-[var(--led-danger)] !shadow-[0_0_0_3px_var(--led-danger-tint)]' : ''} aria-invalid={Boolean(emailOwner)} />
+              {emailOwner && (
+                <p role="alert" className="mt-1 text-[12px] font-medium text-[var(--led-danger)]">
+                  This email is already used by{' '}
+                  <Link to={`/admin/contacts/${emailOwner.id}`} target="_blank" rel="noreferrer" className="underline">{emailOwner.name}</Link>.
+                  {' '}Each client needs their own email.
+                </p>
+              )}
             </div>
             <div>
               <label className={LABEL}>Phone</label>
@@ -178,7 +195,7 @@ function EditContactModal({ contact, onClose, onSaved }: {
 
           <div className="flex gap-3 justify-end pt-2">
             <Button type="button" variant="secondary" size="md" onClick={onClose} disabled={saving}>Cancel</Button>
-            <Button type="submit" variant="primary" size="md" loading={saving}>Save Changes</Button>
+            <Button type="submit" variant="primary" size="md" loading={saving} disabled={Boolean(emailOwner)}>Save Changes</Button>
           </div>
         </form>
       </div>

@@ -139,3 +139,50 @@ def get_searchable_contacts(db: Session, tenant_id: str) -> dict[str, dict]:
         lambda ids: db.query(Contact).filter(Contact.id.in_(ids)).all(),
         _extract_contact,
     )
+
+
+# ── VINs inside applications' encrypted asset details ─────────────────────
+# lend_extra_data is encrypted, so SQL can't search it; the VIN lookup
+# (services/vin_lookup.py) reads it decrypted from here, re-synced per call.
+
+_application_vins = _SyncedCache()
+
+_APP_VIN_COLUMNS = [
+    LoanApplication.id,
+    LoanApplication.lend_extra_data,
+    LoanApplication.applicant_first_name,
+    LoanApplication.applicant_last_name,
+    LoanApplication.business_name,
+    LoanApplication.applicant_type,
+    LoanApplication.status,
+]
+
+
+def _extract_application_vins(a: LoanApplication) -> dict:
+    from app.services.vin import application_vins
+
+    return {
+        "vins": application_vins(a.lend_extra_data),
+        "applicant_name": " ".join(p for p in [a.applicant_first_name, a.applicant_last_name] if p) or None,
+        "business_name": a.business_name,
+        "applicant_type": a.applicant_type,
+        "status": _enum_str(a.status),
+    }
+
+
+def get_application_vins(db: Session, tenant_id: str) -> dict[str, dict]:
+    """{application_id: {"vins": set[str], name fields, status}} for live applications."""
+    live = dict(
+        db.query(LoanApplication.id, LoanApplication.updated_at)
+        .filter(LoanApplication.tenant_id == tenant_id, LoanApplication.deleted_at.is_(None))
+        .all()
+    )
+    return _application_vins.sync(
+        tenant_id,
+        live,
+        lambda ids: db.query(LoanApplication)
+        .options(load_only(*_APP_VIN_COLUMNS))
+        .filter(LoanApplication.id.in_(ids))
+        .all(),
+        _extract_application_vins,
+    )

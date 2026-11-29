@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.middleware.auth import require_role
 from app.models.contact import Contact, ContactOrganization, Organization
+from app.models.client_alert import ClientAlert
 from app.models.entity_note import EntityNote
 from app.models.loan_applicant import ApplicationGuarantor
 from app.models.lending_history_entry import LendingHistoryEntry
@@ -834,6 +835,7 @@ def delete_organization(
         db.delete(guarantor)
 
     db.query(EntityNote).filter(EntityNote.organization_id == org_id).delete(synchronize_session=False)
+    db.query(ClientAlert).filter(ClientAlert.organization_id == org_id).delete(synchronize_session=False)
     db.delete(org)
     db.commit()
 

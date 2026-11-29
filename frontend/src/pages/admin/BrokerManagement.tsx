@@ -5,7 +5,7 @@ import { useToast } from '../../components/Toast';
 import { useAuth } from '../../hooks/useAuth';
 import { useConfirm } from '../../hooks/useConfirm';
 import { getErrorMessage, formatDate, getInitials } from '../../lib/utils';
-import { Card, StatCard, PageHeader, Button, Input, InviteLinkBox, SpecialtyPicker } from '../../components/ui';
+import { Card, StatCard, PageHeader, Button, Input, InviteLinkBox, SpecialtyPicker, SearchSelect } from '../../components/ui';
 import PeopleNav from '../../components/PeopleNav';
 import { CopyButton } from '../../components/ui/CopyButton';
 import { LOAN_CATEGORIES } from '../../lib/constants';
@@ -487,7 +487,8 @@ export default function BrokerManagement() {
       {/* Broker Groups */}
       <h3 className="text-[15px] font-semibold text-foreground mb-4">Broker Groups</h3>
       <div className="grid gap-6 lg:grid-cols-2">
-        <Card>
+        {/* led-card-overflow: the broker pickers' lists must escape the card. */}
+        <Card className="led-card-overflow">
           <form onSubmit={handleCreateGroup} className="space-y-4">
             <h4 className="text-[14px] font-semibold text-foreground">New Group</h4>
             <p className="text-[13px] text-muted-foreground">Groups let you assign multiple brokers to applications at once.</p>
@@ -520,11 +521,14 @@ export default function BrokerManagement() {
                 </div>
               )}
               {brokers.filter(b => !groupMemberIds.includes(b.id)).length > 0 ? (
-                <select value="" onChange={e => { if (e.target.value) setGroupMemberIds(p => [...p, e.target.value]); }}
-                  className="w-full rounded-xl bg-secondary px-3.5 py-2 text-[14px] text-foreground h-10 border border-transparent focus:outline-none focus:ring-2 focus:ring-primary/30">
-                  <option value="">Add broker...</option>
-                  {brokers.filter(b => !groupMemberIds.includes(b.id)).map(b => <option key={b.id} value={b.id}>{b.full_name}</option>)}
-                </select>
+                <SearchSelect
+                  ariaLabel="Add broker"
+                  className="rounded-xl bg-secondary px-3.5 py-2 text-[14px] text-foreground h-10 border border-transparent focus:outline-none focus:ring-2 focus:ring-primary/30"
+                  options={brokers.filter(b => !groupMemberIds.includes(b.id)).map(b => ({ value: b.id, label: b.full_name, detail: b.email }))}
+                  value=""
+                  onChange={id => { if (id) setGroupMemberIds(p => [...p, id]); }}
+                  placeholder="Add broker — type to search…"
+                />
               ) : (
                 <p className="text-[12px] text-muted-foreground">{brokers.length === 0 ? 'No brokers available yet.' : 'All brokers added.'}</p>
               )}
@@ -534,7 +538,7 @@ export default function BrokerManagement() {
         </Card>
 
         {groups.length > 0 && (
-          <Card>
+          <Card className="led-card-overflow">
             <h4 className="text-[14px] font-semibold text-foreground mb-4">Existing Groups</h4>
             <div className="space-y-2">
               {groups.map(group => (
@@ -598,11 +602,14 @@ export default function BrokerManagement() {
                         <p className="text-[12px] text-muted-foreground py-1">No members yet</p>
                       )}
                       {brokers.filter(b => !group.members.some(m => m.id === b.id)).length > 0 && (
-                        <select value="" onChange={e => { if (e.target.value) handleAddMember(group.id, e.target.value); }}
-                          className="w-full rounded-lg bg-secondary px-2.5 py-1.5 text-[12px] text-foreground border border-transparent focus:outline-none focus:ring-2 focus:ring-primary/30">
-                          <option value="">Add broker to group...</option>
-                          {brokers.filter(b => !group.members.some(m => m.id === b.id)).map(b => <option key={b.id} value={b.id}>{b.full_name}</option>)}
-                        </select>
+                        <SearchSelect
+                          ariaLabel={`Add broker to ${group.name}`}
+                          className="rounded-lg bg-secondary px-2.5 py-1.5 text-[12px] text-foreground border border-transparent focus:outline-none focus:ring-2 focus:ring-primary/30"
+                          options={brokers.filter(b => !group.members.some(m => m.id === b.id)).map(b => ({ value: b.id, label: b.full_name, detail: b.email }))}
+                          value=""
+                          onChange={id => { if (id) handleAddMember(group.id, id); }}
+                          placeholder="Add broker to group — type to search…"
+                        />
                       )}
                     </div>
                   )}

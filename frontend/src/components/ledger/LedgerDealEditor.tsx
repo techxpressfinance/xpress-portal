@@ -3,7 +3,7 @@ import { Check, Plus, UserPlus, X } from 'lucide-react';
 import api from '../../api/client';
 import { useToast } from '../Toast';
 import { useConfirm } from '../../hooks/useConfirm';
-import { Button } from '../ui';
+import { Button, SearchSelect } from '../ui';
 import { getErrorMessage, formatDate } from '../../lib/utils';
 import { CATEGORY_STYLE, extraPaymentStatusText, formatLedgerMoney, PAYMENT_METHODS, SHARE_BASE_LABEL, SHARE_STATUS_LABEL } from '../../lib/ledger';
 import type { LedgerBroker, LedgerCategory, LedgerDealRow, LedgerExtraPayment, LedgerPayee, LedgerShare, LedgerShareBase, LedgerShareStatus } from '../../types';
@@ -348,13 +348,18 @@ export default function LedgerDealEditor({ deal, payees, brokers, onClose, onSav
                 {(Object.keys(CATEGORY_STYLE) as LedgerCategory[]).map((k) => <option key={k} value={k}>{CATEGORY_STYLE[k].label}</option>)}
               </select>
             </label>
-            <label className="block">
+            <div className="block">
               <span className={labelCls}>Broker</span>
-              <select className={inputCls} value={brokerId} onChange={(e) => setBrokerId(e.target.value)}>
-                <option value="">{brokerName ? `Other — ${brokerName}` : '—'}</option>
-                {brokers.map((b) => <option key={b.id} value={b.id}>{b.full_name}</option>)}
-              </select>
-            </label>
+              <SearchSelect
+                ariaLabel="Broker"
+                className={inputCls}
+                options={brokers.map((b) => ({ value: b.id, label: b.full_name }))}
+                value={brokerId}
+                onChange={setBrokerId}
+                emptyLabel={brokerName ? `Other — ${brokerName}` : 'Other / none'}
+                placeholder="Search brokers…"
+              />
+            </div>
             {!brokerId && (
               <label className="block">
                 <span className={labelCls}>Broker name (not on the team)</span>

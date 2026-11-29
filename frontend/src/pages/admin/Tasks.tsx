@@ -4,7 +4,7 @@ import api from '../../api/client';
 import { useToast } from '../../components/Toast';
 import { useAuth } from '../../hooks/useAuth';
 import { getErrorMessage, dateTimeLocalToUTC } from '../../lib/utils';
-import { DatePicker, EmptyState } from '../../components/ui';
+import { DatePicker, EmptyState, SearchSelect } from '../../components/ui';
 import type { TaskListItem, User } from '../../types';
 import { CheckIcon, ChevronDownIcon, PlusIcon } from '@heroicons/react/24/outline';
 
@@ -259,19 +259,20 @@ export default function Tasks() {
         ))}
 
         <div className="ml-auto flex items-center gap-3 pb-2">
-          <select
-            value={assigneeFilter}
-            onChange={(e) => { setAssigneeFilter(e.target.value); setPage(1); }}
-            className="text-[13px] bg-transparent border-0 text-[var(--led-muted)] focus:outline-none focus:text-foreground cursor-pointer"
-          >
-            <option value="">All brokers</option>
-            {isBroker && currentUser && (
-              <option value={currentUser.id}>My tasks</option>
-            )}
-            {staff.filter((u) => u.id !== currentUser?.id || !isBroker).map((u) => (
-              <option key={u.id} value={u.id}>{u.full_name}</option>
-            ))}
-          </select>
+          <div className="w-44">
+            <SearchSelect
+              ariaLabel="Whose tasks"
+              className="text-[13px] bg-transparent border-0 text-[var(--led-muted)] focus:outline-none focus:text-foreground"
+              options={[
+                ...(isBroker && currentUser ? [{ value: currentUser.id, label: 'My tasks' }] : []),
+                ...staff.filter((u) => u.id !== currentUser?.id || !isBroker).map((u) => ({ value: u.id, label: u.full_name })),
+              ]}
+              value={assigneeFilter}
+              onChange={(v) => { setAssigneeFilter(v); setPage(1); }}
+              emptyLabel="All brokers"
+              placeholder="Search brokers…"
+            />
+          </div>
           <input
             type="text"
             value={search}
@@ -376,16 +377,16 @@ export default function Tasks() {
                   aria-label="Due time"
                   className="text-[12px] h-8 rounded-lg border border-[var(--led-line-2)] bg-transparent px-2.5 py-1 text-foreground focus:outline-none focus:ring-1 focus:ring-[var(--led-accent)] disabled:opacity-40"
                 />
-                <select
-                  value={newAssignee}
-                  onChange={(e) => setNewAssignee(e.target.value)}
-                  className="text-[12px] rounded-lg border border-[var(--led-line-2)] bg-transparent px-2.5 py-1.5 text-foreground focus:outline-none focus:ring-1 focus:ring-[var(--led-accent)]"
-                >
-                  <option value="">Assignee</option>
-                  {staff.map((u) => (
-                    <option key={u.id} value={u.id}>{u.full_name}</option>
-                  ))}
-                </select>
+                <div className="w-48">
+                  <SearchSelect
+                    ariaLabel="Assignee"
+                    className="text-[12px] h-8 rounded-lg border border-[var(--led-line-2)] bg-transparent px-2.5 py-1.5 text-foreground focus:outline-none focus:ring-1 focus:ring-[var(--led-accent)]"
+                    options={staff.map((u) => ({ value: u.id, label: u.full_name }))}
+                    value={newAssignee}
+                    onChange={setNewAssignee}
+                    placeholder="Assignee"
+                  />
+                </div>
                 <button
                   type="button"
                   onClick={() => setNewUrgent((u) => !u)}

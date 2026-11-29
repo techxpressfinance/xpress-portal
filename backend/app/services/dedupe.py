@@ -21,6 +21,7 @@ from app.models.user import User
 from app.models.settled_deal_snapshot import SettledDealParty
 
 from app.models.contact import Contact, ContactOrganization, Organization
+from app.models.client_alert import ClientAlert
 from app.models.entity_note import EntityNote
 from app.models.lead import Lead
 from app.models.lending_history_entry import LendingHistoryEntry
@@ -410,6 +411,7 @@ def merge_contacts(db: Session, primary: Contact, duplicates: list[Contact]) -> 
         (Lead, Lead.contact_id),
         (LoanApplication, LoanApplication.referred_by_contact_id),
         (Lead, Lead.referred_by_contact_id),
+        (ClientAlert, ClientAlert.contact_id),
     ):
         db.query(model).filter(column.in_(dup_ids)).update(
             {column.key: primary.id}, synchronize_session="fetch"
@@ -465,6 +467,9 @@ def merge_organizations(db: Session, primary: Organization, duplicates: list[Org
         {"organization_id": primary.id}, synchronize_session="fetch"
     )
     # Every duplicate's notes join the surviving entity's feed.
+    db.query(ClientAlert).filter(ClientAlert.organization_id.in_(dup_ids)).update(
+        {"organization_id": primary.id}, synchronize_session="fetch"
+    )
     db.query(EntityNote).filter(EntityNote.organization_id.in_(dup_ids)).update(
         {"organization_id": primary.id}, synchronize_session="fetch"
     )

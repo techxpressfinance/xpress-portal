@@ -110,7 +110,7 @@ def test_clawback_flow(desk):
         assert [c["id"] for c in tc.get("/api/clawbacks", params={"contact_id": desk["contact"]}, headers=team).json()] == [cb["id"]]
 
         # It raised a high-priority client alert on the loan's client.
-        alerts = tc.get(f"/api/clients/{desk['client']}/alerts", headers=team).json()
+        alerts = tc.get(f"/api/applications/{desk['car']}/alerts", headers=team).json()
         [alert] = [a for a in alerts if a["id"] == cb["client_alert_id"]]
         assert alert["is_high_priority"]
         assert "$500.00" in alert["content"] and "Paid out in month 3" in alert["content"]
@@ -133,7 +133,7 @@ def test_clawback_flow(desk):
 
         # The team changes the amount: the alert and the ledger's prefill follow.
         tc.patch(f"/api/applications/{desk['car']}/clawbacks/{cb['id']}", json={"amount": 650}, headers=team)
-        alerts = tc.get(f"/api/clients/{desk['client']}/alerts", headers=team).json()
+        alerts = tc.get(f"/api/applications/{desk['car']}/alerts", headers=team).json()
         assert "$650.00" in next(a for a in alerts if a["id"] == cb["client_alert_id"])["content"]
         assert tc.get("/api/ledger/deals", params=_month(), headers=owner).json()["deals"]
         row = next(d for d in tc.get("/api/ledger/deals", params=_month(), headers=owner).json()["deals"] if d["application_id"] == cb["id"])
@@ -163,9 +163,9 @@ def test_alert_deleted_by_hand_is_not_brought_back(desk):
         [cb] = tc.post(f"/api/applications/{desk['car']}/clawbacks",
                        json={"clawback_date": TODAY.isoformat(), "amount": 100, "high_priority": False}, headers=team).json()
         assert cb["alert_high_priority"] is False
-        tc.delete(f"/api/clients/{desk['client']}/alerts/{cb['client_alert_id']}", headers=team)
+        tc.delete(f"/api/applications/{desk['car']}/alerts/{cb['client_alert_id']}", headers=team)
         tc.patch(f"/api/applications/{desk['car']}/clawbacks/{cb['id']}", json={"reason": "Refinanced"}, headers=team)
-        alerts = tc.get(f"/api/clients/{desk['client']}/alerts", headers=team).json()
+        alerts = tc.get(f"/api/applications/{desk['car']}/alerts", headers=team).json()
         assert not [a for a in alerts if "Refinanced" in a["content"]]
         tc.delete(f"/api/applications/{desk['car']}/clawbacks/{cb['id']}", headers=team)
 

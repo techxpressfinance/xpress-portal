@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import api from '../../api/client';
 import { useToast } from '../Toast';
 import { useConfirm } from '../../hooks/useConfirm';
-import { Badge, Button, Card, Input } from '../ui';
+import { Badge, Button, Card, Input, SearchSelect } from '../ui';
 import { formatDateTime, getErrorMessage } from '../../lib/utils';
 import type { LedgerAuditEntry, LedgerGrant, LedgerScope, LedgerSettings, LedgerTeamMember, LedgerVbTier } from '../../types';
 
@@ -166,7 +166,8 @@ export default function LedgerSharingTab({ scopeLabels }: { scopeLabels: Record<
 
   return (
     <div className="space-y-4">
-      <Card>
+      {/* led-card-overflow: the team-member picker's list must escape the card. */}
+      <Card className="led-card-overflow">
         <h2 className="text-[14px] font-semibold text-foreground">Who can see the ledger</h2>
         <p className="text-[12.5px] text-muted-foreground mt-0.5 mb-3">
           Nobody but you, unless you share it here. A share opens 24 hours after you make it and is always view-only.
@@ -217,12 +218,16 @@ export default function LedgerSharingTab({ scopeLabels }: { scopeLabels: Record<
 
         <div className="rounded-md border border-border p-3">
           <p className="text-[12.5px] font-medium text-foreground mb-2">Share with a team member</p>
-          <select className="led-input !h-9 w-full max-w-sm text-[13px]" value={newUser} onChange={(e) => setNewUser(e.target.value)}>
-            <option value="">Choose an admin…</option>
-            {team.filter((m) => !sharedIds.has(m.id)).map((m) => (
-              <option key={m.id} value={m.id}>{m.full_name} · {m.role} · {m.email}</option>
-            ))}
-          </select>
+          <div className="w-full max-w-sm">
+            <SearchSelect
+              ariaLabel="Team member"
+              className="led-input !h-9 w-full text-[13px]"
+              options={team.filter((m) => !sharedIds.has(m.id)).map((m) => ({ value: m.id, label: m.full_name, detail: `${m.role} · ${m.email}` }))}
+              value={newUser}
+              onChange={setNewUser}
+              placeholder="Search admins…"
+            />
+          </div>
           <div className="mt-2.5 grid gap-1.5 sm:grid-cols-2">
             {scopeKeys.map((s) => (
               <label key={s} className="flex items-start gap-2 text-[12.5px]">

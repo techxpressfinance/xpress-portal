@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import api from '../../api/client';
 import { useToast } from '../Toast';
-import { Button } from '../ui';
+import { Button, SearchSelect } from '../ui';
 import { getErrorMessage } from '../../lib/utils';
 import { CATEGORY_STYLE } from '../../lib/ledger';
 import type { LedgerBroker, LedgerCategory, LedgerDealRow } from '../../types';
@@ -80,13 +80,17 @@ export default function LedgerNewDealModal({ brokers, onClose, onCreated }: {
           <span className={labelCls}>Entity (business)</span>
           <input className={inputCls} value={entity} onChange={(e) => setEntity(e.target.value)} />
         </label>
-        <label className="block">
+        <div className="block">
           <span className={labelCls}>Broker</span>
-          <select className={inputCls} value={brokerId} onChange={(e) => setBrokerId(e.target.value)}>
-            <option value="">—</option>
-            {brokers.map((b) => <option key={b.id} value={b.id}>{b.full_name}</option>)}
-          </select>
-        </label>
+          <SearchSelect
+            ariaLabel="Broker"
+            className={inputCls}
+            options={brokers.map((b) => ({ value: b.id, label: b.full_name }))}
+            value={brokerId}
+            onChange={setBrokerId}
+            placeholder="Search brokers…"
+          />
+        </div>
       </div>
     </LedgerModal>
   );

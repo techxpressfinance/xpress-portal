@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../../api/client';
 import { useToast } from '../../components/Toast';
-import { Card, PageHeader, Select, Button } from '../../components/ui';
+import { Card, PageHeader, Select, Button, SearchSelect } from '../../components/ui';
 import { ACTION_ICON_CONFIG, ACTION_LABELS } from '../../lib/constants';
 import { activityEntityLink, describeActivity } from '../../lib/activityLog';
 import ActivityChanges from '../../components/ActivityChanges';
@@ -63,8 +63,8 @@ export default function ActivityLogs() {
     <div>
       <PageHeader title="Activity Log" subtitle="Track all actions across the platform" />
 
-      {/* Filters */}
-      <Card className="mb-6">
+      {/* Filters — led-card-overflow lets the search pickers' lists escape the card. */}
+      <Card className="mb-6 led-card-overflow">
         <div className="flex flex-wrap items-center gap-4">
           <Select
             label="Action Type"
@@ -83,36 +83,42 @@ export default function ActivityLogs() {
             <option value="document_verified">Document Verified</option>
             <option value="broker_completed">Broker Completed</option>
           </Select>
-          <Select
-            label="Client"
-            value={clientFilter}
-            onChange={(e) => { setClientFilter(e.target.value); setBrokerFilter(''); setReferrerFilter(''); setPage(1); }}
-          >
-            <option value="">All Clients</option>
-            {clientsList.map((u) => (
-              <option key={u.id} value={u.id}>{u.full_name}</option>
-            ))}
-          </Select>
-          <Select
-            label="Broker"
-            value={brokerFilter}
-            onChange={(e) => { setBrokerFilter(e.target.value); setClientFilter(''); setReferrerFilter(''); setPage(1); }}
-          >
-            <option value="">All Brokers</option>
-            {brokersList.map((u) => (
-              <option key={u.id} value={u.id}>{u.full_name}</option>
-            ))}
-          </Select>
-          <Select
-            label="Referrer"
-            value={referrerFilter}
-            onChange={(e) => { setReferrerFilter(e.target.value); setClientFilter(''); setBrokerFilter(''); setPage(1); }}
-          >
-            <option value="">All Referrers</option>
-            {referrersList.map((u) => (
-              <option key={u.id} value={u.id}>{u.full_name}</option>
-            ))}
-          </Select>
+          <div className="w-52">
+            <label htmlFor="log-client" className="mb-1.5 block text-[13px] font-medium text-[var(--led-ink-2)]">Client</label>
+            <SearchSelect
+              id="log-client"
+              className="led-input !h-10 !text-[14px]"
+              options={clientsList.map((u) => ({ value: u.id, label: u.full_name }))}
+              value={clientFilter}
+              onChange={(v) => { setClientFilter(v); setBrokerFilter(''); setReferrerFilter(''); setPage(1); }}
+              emptyLabel="All Clients"
+              placeholder="Search clients…"
+            />
+          </div>
+          <div className="w-52">
+            <label htmlFor="log-broker" className="mb-1.5 block text-[13px] font-medium text-[var(--led-ink-2)]">Broker</label>
+            <SearchSelect
+              id="log-broker"
+              className="led-input !h-10 !text-[14px]"
+              options={brokersList.map((u) => ({ value: u.id, label: u.full_name }))}
+              value={brokerFilter}
+              onChange={(v) => { setBrokerFilter(v); setClientFilter(''); setReferrerFilter(''); setPage(1); }}
+              emptyLabel="All Brokers"
+              placeholder="Search brokers…"
+            />
+          </div>
+          <div className="w-52">
+            <label htmlFor="log-referrer" className="mb-1.5 block text-[13px] font-medium text-[var(--led-ink-2)]">Referrer</label>
+            <SearchSelect
+              id="log-referrer"
+              className="led-input !h-10 !text-[14px]"
+              options={referrersList.map((u) => ({ value: u.id, label: u.full_name }))}
+              value={referrerFilter}
+              onChange={(v) => { setReferrerFilter(v); setClientFilter(''); setBrokerFilter(''); setPage(1); }}
+              emptyLabel="All Referrers"
+              placeholder="Search referrers…"
+            />
+          </div>
           <Select
             label="Period"
             value={dateRangeFilter}

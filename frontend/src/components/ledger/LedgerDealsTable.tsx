@@ -231,7 +231,7 @@ function TotalRow({ label, totals, columns, level, labelIndex }: { label: string
   );
 }
 
-const TABLE_SHELL = 'led-card overflow-auto max-h-[calc(100vh-180px)] !p-0';
+const TABLE_SHELL = 'led-card led-card-scroll max-h-[calc(100vh-180px)] !p-0';
 
 /** The deals the desk's spreadsheet way: each month split into 1st–15th and
  *  after the 15th with a total under each, the month total with the volume

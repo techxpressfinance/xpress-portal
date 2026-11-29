@@ -499,6 +499,7 @@ export default function AddLead({ basePath = '/referrer/applications', title = '
       <AssetIdentifierFields
         idPrefix="lead-asset"
         optional
+        vinCheck={{}}
         showErrors={showAssetIdErrors}
         labelClassName={LBL}
         value={assetIdentifierOf(extra)}

@@ -70,6 +70,7 @@ export default function LedgerReferrersTab({ range, isOwner, canInvoice, onEditD
   const [bulkMethod, setBulkMethod] = useState('Bank transfer');
   const [bulkReference, setBulkReference] = useState('');
   const [marking, setMarking] = useState(false);
+  const [payeeSearch, setPayeeSearch] = useState('');
 
   const params = useMemo(() => ({ date_from: range.from || undefined, date_to: range.to || undefined }), [range]);
 
@@ -171,14 +172,33 @@ export default function LedgerReferrersTab({ range, isOwner, canInvoice, onEditD
     return next;
   });
 
+  const sq = payeeSearch.trim().toLowerCase();
+  // The open payee stays listed even when the search would hide them.
+  const shownSummary = sq
+    ? summary.filter((s) => s.referrer_id === selected
+      || `${s.referrer_name ?? ''} ${s.referrer_organization ?? ''}`.toLowerCase().includes(sq))
+    : summary;
+
   return (
     <div className="space-y-4">
       <Card padding="none">
-        <div className="px-4 py-3 border-b border-border flex items-baseline justify-between">
-          <h2 className="text-[14px] font-semibold text-foreground">Commission by referrer &amp; staff</h2>
-          <span className="text-[12px] text-muted-foreground">
-            {summary.length} payee{summary.length === 1 ? '' : 's'}{summary.length > 0 ? ' · click one to see their deals and invoice them' : ''}
-          </span>
+        <div className="px-4 py-3 border-b border-border flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <div className="flex flex-wrap items-baseline gap-x-3">
+            <h2 className="text-[14px] font-semibold text-foreground">Commission by referrer &amp; staff</h2>
+            <span className="text-[12px] text-muted-foreground">
+              {sq ? `${shownSummary.length} of ${summary.length}` : summary.length} payee{summary.length === 1 ? '' : 's'}{summary.length > 0 ? ' · click one to see their deals and invoice them' : ''}
+            </span>
+          </div>
+          {summary.length > 0 && (
+            <input
+              type="search"
+              className="led-input !h-8 w-full sm:w-64 text-[12.5px]"
+              placeholder="Search referrers and staff…"
+              aria-label="Search referrers and staff"
+              value={payeeSearch}
+              onChange={(e) => setPayeeSearch(e.target.value)}
+            />
+          )}
         </div>
         {loading ? (
           <p className="px-4 py-6 text-[13px] text-muted-foreground">Loading…</p>
@@ -201,7 +221,10 @@ export default function LedgerReferrersTab({ range, isOwner, canInvoice, onEditD
                 </tr>
               </thead>
               <tbody>
-                {summary.map((s) => (
+                {sq && shownSummary.length === 0 && (
+                  <tr><td colSpan={isOwner ? 9 : 8} className="px-3 py-4 text-muted-foreground">Nobody matches “{payeeSearch.trim()}”.</td></tr>
+                )}
+                {shownSummary.map((s) => (
                   <tr
                     key={s.referrer_id}
                     onClick={() => setSelected(s.referrer_id === selected ? null : s.referrer_id)}
