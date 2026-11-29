@@ -20,6 +20,7 @@ from app.models.application_clawback import ApplicationClawback
 from app.models.client_alert import ClientAlert
 from app.models.loan_application import LoanApplication
 from app.models.user import User
+from app.services.client_alerts import new_alert
 
 
 def _money(value: Decimal) -> str:
@@ -56,10 +57,10 @@ def _sync_alert(db: Session, app: LoanApplication, cb: ApplicationClawback, auth
     alert someone deleted by hand is not brought back on a later edit."""
     alert = db.get(ClientAlert, cb.client_alert_id) if cb.client_alert_id else None
     if alert is None:
-        if cb.client_alert_id is not None or not app.user_id:
+        if cb.client_alert_id is not None:
             return
-        alert = ClientAlert(
-            tenant_id=cb.tenant_id, client_id=app.user_id, author_id=author_id,
+        alert = new_alert(
+            db, app, author_id=author_id,
             content=alert_text(app, cb), is_high_priority=True if high_priority is None else high_priority,
         )
         db.add(alert)

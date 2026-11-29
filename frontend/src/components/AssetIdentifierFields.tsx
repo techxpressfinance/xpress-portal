@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import VinMatchWarning, { type VinCheckContext } from './VinMatchWarning';
 import {
   ASSET_IDENTIFIER_LABEL,
   ASSET_NOTES_PLACEHOLDER,
@@ -28,6 +29,7 @@ export default function AssetIdentifierFields({
   showErrors = false,
   labelClassName = 'block text-[13px] font-medium text-[var(--led-ink-2)] mb-1.5',
   idPrefix = 'asset-id',
+  vinCheck,
 }: {
   value: AssetIdentifier;
   onChange: (next: AssetIdentifier) => void;
@@ -39,6 +41,8 @@ export default function AssetIdentifierFields({
   showErrors?: boolean;
   labelClassName?: string;
   idPrefix?: string;
+  /** Warn (staff only) when the VIN typed is already on file elsewhere. */
+  vinCheck?: VinCheckContext;
 }) {
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const errors = assetIdentifierErrors(value, { vinRequired });
@@ -104,6 +108,7 @@ export default function AssetIdentifierFields({
               {vinLen > 0 ? `${vinLen} / ${VIN_LENGTH} characters` : `Exactly ${VIN_LENGTH} characters. Boat, trailer or equipment? Choose Serial / hull no.`}
             </p>
           )}
+          {vinCheck && <VinMatchWarning vin={value.vin} context={vinCheck} />}
         </div>
       ) : (
         <>

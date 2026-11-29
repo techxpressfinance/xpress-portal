@@ -178,13 +178,36 @@ def add_other_commitment(
         amount=data.amount,
         **({"contact_id": holder.id} if isinstance(holder, Contact) else {"organization_id": holder.id}),
     )
-    _apply(entry, data.model_dump(exclude_unset=True, exclude={"close_previous", "keep_duplicates"}))
+    _apply(entry, data.model_dump(exclude_unset=True, exclude=_NOT_FIELDS))
     db.add(entry)
-    _resolve_duplicates(db, entry, (set(), None), data.close_previous, data.keep_duplicates, current_user.id, tenant_id)
+    db.flush()
+    _set_status(db, entry, data.contract_status, current_user.id, tenant_id)
+    # A contract entered as already paid off / refinanced holds no VIN or PPSR
+    # charge to clash over.
+    if not entry.closure_status:
+        _resolve_duplicates(db, entry, (set(), None), data.close_previous, data.keep_duplicates, current_user.id, tenant_id)
     log_activity(db, current_user.id, "commitment_added", holder_type, holder.id,
                  {"lender": entry.lender_name, "amount": entry.amount}, tenant_id=tenant_id)
     db.commit()
     return schedules.build(db, holder, tenant_id)
+
+
+_NOT_FIELDS = {"close_previous", "keep_duplicates", "contract_status"}
+
+
+def _set_status(db: Session, entry: LendingHistoryEntry, wanted: Optional[str], user_id: str, tenant_id: str) -> None:
+    """Running reopens a closed contract; paid off / sold / refinanced closes
+    it (or switches a closed one to that outcome, keeping its notes)."""
+    if wanted is None or wanted == (entry.closure_status or "running"):
+        return
+    if wanted == "running":
+        registry.reopen(entry)
+        log_activity(db, user_id, "contract_reopened", "lending_history_entry", entry.id,
+                     {"lender": entry.lender_name}, tenant_id=tenant_id)
+        return
+    registry.close(entry, wanted, entry.closure_notes, user_id, superseded_by_id=entry.superseded_by_id)
+    log_activity(db, user_id, "contract_closed", "lending_history_entry", entry.id,
+                 {"status": wanted, "lender": entry.lender_name}, tenant_id=tenant_id)
 
 
 def _get_line(db: Session, holder, line_id: str, tenant_id: str) -> LendingHistoryEntry:
@@ -211,7 +234,8 @@ def update_line(
     holder = schedules.get_holder(db, holder_type, holder_id, tenant_id)
     entry = _get_line(db, holder, line_id, tenant_id)
     before = registry.identifiers(entry)
-    _apply(entry, data.model_dump(exclude_unset=True, exclude={"close_previous", "keep_duplicates"}))
+    _apply(entry, data.model_dump(exclude_unset=True, exclude=_NOT_FIELDS))
+    _set_status(db, entry, data.contract_status, current_user.id, tenant_id)
     if not entry.closure_status:
         _resolve_duplicates(db, entry, before, data.close_previous, data.keep_duplicates, current_user.id, tenant_id)
     db.commit()

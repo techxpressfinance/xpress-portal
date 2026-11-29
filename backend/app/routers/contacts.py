@@ -255,6 +255,46 @@ def list_contacts(
     )
 
 
+def _email_owner(db: Session, tenant_id: str, email: Optional[str], exclude_id: Optional[str] = None) -> Optional[Contact]:
+    """The contact already using this email (case-insensitive), if any."""
+    email = (email or "").strip().lower()
+    if not email:
+        return None
+    q = db.query(Contact).filter(Contact.tenant_id == tenant_id, func.lower(Contact.email) == email)
+    if exclude_id:
+        q = q.filter(Contact.id != exclude_id)
+    return q.order_by(Contact.created_at).first()
+
+
+def _contact_name(c: Contact) -> str:
+    return " ".join(p for p in (c.first_name, c.last_name) if p) or "another contact"
+
+
+def _refuse_taken_email(db: Session, tenant_id: str, email: Optional[str], exclude_id: Optional[str] = None) -> None:
+    """One email, one client: refuse an email another contact already has."""
+    owner = _email_owner(db, tenant_id, email, exclude_id)
+    if owner is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={
+            "code": "duplicate_email",
+            "message": f"{(email or '').strip()} is already used by {_contact_name(owner)}.",
+            "contact": {"id": owner.id, "name": _contact_name(owner)},
+        })
+
+
+@router.get("/email-check")
+def check_contact_email(
+    email: str = Query(..., min_length=1, max_length=320),
+    exclude_id: Optional[str] = Query(None, max_length=36),
+    db: Session = Depends(get_db),
+    _current_user: User = Depends(require_role("admin", "broker")),
+    tenant_id: str = Depends(get_tenant_id),
+):
+    """Is this email already on another contact? For the form to say so as it's typed."""
+    owner = _email_owner(db, tenant_id, email, exclude_id)
+    return {"taken": owner is not None,
+            "contact": {"id": owner.id, "name": _contact_name(owner)} if owner else None}
+
+
 @router.post("", response_model=ContactOut, status_code=status.HTTP_201_CREATED)
 def create_contact(
     data: ContactCreate,
@@ -262,6 +302,7 @@ def create_contact(
     _current_user: User = Depends(require_role("admin", "broker")),
     tenant_id: str = Depends(get_tenant_id),
 ):
+    _refuse_taken_email(db, tenant_id, data.email)
     contact = Contact(
         tenant_id=tenant_id,
         **data.model_dump(exclude_unset=True),
@@ -551,6 +592,10 @@ def update_contact(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Contact not found")
 
     changes = data.model_dump(exclude_unset=True)
+    # Only a changed email is checked: records that already share one (from
+    # before this rule) can still be edited otherwise — merge those instead.
+    if "email" in changes and (changes["email"] or "").strip().lower() != (contact.email or "").strip().lower():
+        _refuse_taken_email(db, tenant_id, changes["email"], exclude_id=contact.id)
     for field, value in changes.items():
         setattr(contact, field, value)
     for account in db.query(User).filter(User.contact_id == contact.id, User.tenant_id == tenant_id,

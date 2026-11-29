@@ -5,7 +5,7 @@ import { useToast } from '../../components/Toast';
 import { useConfirm } from '../../hooks/useConfirm';
 import { formatDate, formatDateTime, getErrorMessage, toDateTimeLocalInput, dateTimeLocalToUTC } from '../../lib/utils';
 import { TASK_PRIORITY_BADGE } from '../../lib/constants';
-import { Button, Select, Input, Breadcrumbs, DatePicker } from '../../components/ui';
+import { Button, Select, Input, Breadcrumbs, DatePicker, SearchSelect } from '../../components/ui';
 import FileDropzone from '../../components/FileDropzone';
 import type { Task, ChecklistItem, TaskAttachment, User } from '../../types';
 import { CheckIcon, XMarkIcon } from '@heroicons/react/24/outline';
@@ -412,12 +412,18 @@ export default function TaskDetail() {
             </div>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
-            <Select label="Assigned To" value={editAssignee} onChange={(e) => setEditAssignee(e.target.value)}>
-              <option value="">Unassigned</option>
-              {staff.map((u) => (
-                <option key={u.id} value={u.id}>{u.full_name}</option>
-              ))}
-            </Select>
+            <div>
+              <label htmlFor="task-assignee" className="mb-1.5 block text-[13px] font-medium text-[var(--led-ink-2)]">Assigned To</label>
+              <SearchSelect
+                id="task-assignee"
+                className="led-input !h-10 !text-[14px]"
+                options={staff.map((u) => ({ value: u.id, label: u.full_name }))}
+                value={editAssignee}
+                onChange={setEditAssignee}
+                emptyLabel="Unassigned"
+                placeholder="Search staff…"
+              />
+            </div>
             <div>
               <label className="block text-[13px] font-medium text-foreground mb-1.5">Due Date &amp; Time</label>
               <div className="flex items-center gap-2">

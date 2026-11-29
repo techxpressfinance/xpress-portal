@@ -22,7 +22,8 @@ import { useAuth } from '../../hooks/useAuth';
 import { useBrokerAssignment } from '../../hooks/useBrokerAssignment';
 import { useFileDownload } from '../../hooks/useFileDownload';
 import { useTabParam } from '../../hooks/useTabParam';
-import { Card, Badge, Button, ConfirmDialog, Breadcrumbs, DatePicker, EntitySearchResults, ClientSearchResults } from '../../components/ui';
+import { Card, Badge, Button, ConfirmDialog, Breadcrumbs, DatePicker, EntitySearchResults, ClientSearchResults, SearchSelect } from '../../components/ui';
+import { VinMatchList, type VinMatch } from '../../components/VinMatchWarning';
 import ApplicationStagePill from '../../components/ApplicationStagePill';
 import ApplicationSummaryBar from '../../components/ApplicationSummaryBar';
 import TaxInvoicePanel from '../../components/TaxInvoicePanel';
@@ -207,6 +208,9 @@ export default function ReviewApplication() {
   const [clientMessages, setClientMessages] = useState<ClientMessage[]>([]);
   const [referrerMessages, setReferrerMessages] = useState<ClientMessage[]>([]);
   const [alerts, setAlerts] = useState<ClientAlert[]>([]);
+  // VINs on this file that are also on another application, tax invoice,
+  // arrears record or commitment schedule line.
+  const [vinMatches, setVinMatches] = useState<{ vin: string; matches: VinMatch[] }[]>([]);
   // The "this client has alerts" prompt shown on opening the file: the
   // sessionStorage key and the alert set it was shown for, so it comes back
   // only when the client's alerts change.
@@ -521,7 +525,6 @@ export default function ReviewApplication() {
       api.get(`/clients/${client.id}/messages`, { params: { application_id: id } })
         .then(({ data }) => setClientMessages(data))
         .catch(() => { });
-      reloadAlerts(client.id, true);
     }
     if (referrer?.id) {
       api.get(`/clients/${referrer.id}/messages`, { params: { application_id: id } })
@@ -530,11 +533,26 @@ export default function ReviewApplication() {
     }
   }, [client?.id, referrer?.id]);
 
-  /** Load the client's alerts. ``prompt`` (opening the file) asks the viewer
+  // Re-checked whenever the file is saved (its VIN may have changed).
+  useEffect(() => {
+    if (!id || !application || !(currentUser?.role === 'admin' || currentUser?.role === 'broker')) return;
+    api.get<{ vin: string; matches: VinMatch[] }[]>(`/applications/${id}/vin-matches`)
+      .then(({ data }) => setVinMatches(data))
+      .catch(() => setVinMatches([]));
+  }, [id, application?.updated_at, currentUser?.role]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Alerts follow the file's borrower, so reload when an edit changes who that is.
+  useEffect(() => {
+    if (application) reloadAlerts(true);
+  }, [id, application?.applicant_type, application?.business_organization_id, application?.contact_id, application?.user_id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Load the alerts this file shows — the borrower's, which the server picks
+   *  from the file (the entity on an entity file, else the client), never
+   *  just whoever owns the file. ``prompt`` (opening the file) asks the viewer
    *  to look at them — once a session per file, unless the alerts change. */
-  function reloadAlerts(clientId: string | undefined = client?.id, prompt = false) {
-    if (!clientId) return;
-    api.get<ClientAlert[]>(`/clients/${clientId}/alerts`)
+  function reloadAlerts(prompt = false) {
+    if (!id) return;
+    api.get<ClientAlert[]>(`/applications/${id}/alerts`)
       .then(({ data }) => {
         setAlerts(data);
         if (!prompt || !data.length || !id) return;
@@ -1374,38 +1392,30 @@ export default function ReviewApplication() {
               </span>
             ))}
             {brokers.length > 0 && (
-              <select
-                value=""
-                onChange={(e) => {
-                  const val = e.target.value;
-                  if (!val) return;
-                  if (val.startsWith('group:')) {
-                    handleAssignGroup(val.slice(6));
-                  } else {
-                    handleAssignBroker(val);
-                  }
-                }}
-                aria-label="Assign broker or group"
-                className="led-input !w-auto !py-1 text-[12.5px]"
-              >
-                <option value="">+ Assign…</option>
-                {brokerGroups.length > 0 && (
-                  <optgroup label="Broker Groups">
-                    {brokerGroups.map((g) => (
-                      <option key={`g-${g.id}`} value={`group:${g.id}`}>
-                        {g.name} ({g.members.length} member{g.members.length !== 1 ? 's' : ''})
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-                <optgroup label="Individual Brokers">
-                  {brokers
-                    .filter((b) => !application.assigned_brokers.some((ab) => ab.id === b.id))
-                    .map((b) => (
-                      <option key={b.id} value={b.id}>{b.full_name}</option>
-                    ))}
-                </optgroup>
-              </select>
+              <div className="w-60">
+                <SearchSelect
+                  ariaLabel="Assign broker or group"
+                  className="led-input !py-1 text-[12.5px]"
+                  placeholder="+ Assign broker or group…"
+                  options={[
+                    ...brokerGroups.map((g) => ({
+                      value: `group:${g.id}`,
+                      label: g.name,
+                      detail: `${g.members.length} member${g.members.length !== 1 ? 's' : ''}`,
+                      group: 'Broker groups',
+                    })),
+                    ...brokers
+                      .filter((b) => !application.assigned_brokers.some((ab) => ab.id === b.id))
+                      .map((b) => ({ value: b.id, label: b.full_name, group: 'Individual brokers' })),
+                  ]}
+                  value=""
+                  onChange={(val) => {
+                    if (!val) return;
+                    if (val.startsWith('group:')) handleAssignGroup(val.slice(6));
+                    else handleAssignBroker(val);
+                  }}
+                />
+              </div>
             )}
           </div>
         )}
@@ -1544,6 +1554,13 @@ export default function ReviewApplication() {
           <Button type="button" variant="secondary" onClick={loadSections} className="ml-auto">
             Retry
           </Button>
+        </div>
+      )}
+
+      {/* Same VIN on file elsewhere — broker/admin only (the endpoint refuses anyone else). */}
+      {vinMatches.length > 0 && (
+        <div className="mb-6 space-y-2">
+          {vinMatches.map((m) => <VinMatchList key={m.vin} vin={m.vin} matches={m.matches} className="!px-5 !py-3.5" />)}
         </div>
       )}
 
@@ -3890,9 +3907,8 @@ export default function ReviewApplication() {
                                     <div className="flex items-center gap-2">
                                       <button
                                         onClick={async () => {
-                                          if (!client?.id) return;
                                           try {
-                                            await api.delete(`/clients/${client.id}/alerts/${alert.id}`);
+                                            await api.delete(`/applications/${id}/alerts/${alert.id}`);
                                             setAlerts((prev) => prev.filter((a) => a.id !== alert.id));
                                             toast('Alert deleted', 'success');
                                           } catch (err: unknown) {
@@ -3945,12 +3961,12 @@ export default function ReviewApplication() {
                                 variant="danger"
                                 className="rounded-xl px-4 h-9"
                                 loading={sendingAlert}
-                                disabled={!newAlertContent.trim() || !client?.id}
+                                disabled={!newAlertContent.trim() || !id}
                                 onClick={async () => {
-                                  if (!client?.id || !newAlertContent.trim()) return;
+                                  if (!id || !newAlertContent.trim()) return;
                                   setSendingAlert(true);
                                   try {
-                                    const { data } = await api.post(`/clients/${client.id}/alerts`, { content: newAlertContent.trim(), is_high_priority: newAlertHighPriority });
+                                    const { data } = await api.post(`/applications/${id}/alerts`, { content: newAlertContent.trim(), is_high_priority: newAlertHighPriority });
                                     setAlerts((prev) => [...prev, data]);
                                     setNewAlertContent('');
                                     setNewAlertHighPriority(false);

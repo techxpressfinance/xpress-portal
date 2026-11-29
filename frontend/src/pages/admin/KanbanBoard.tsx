@@ -14,7 +14,7 @@ import { useAbrNameSearch } from '../../hooks/useAbrLookup';
 
 // Category scope value meaning "the signed-in broker's specialties".
 const MY_FOCUS = 'mine';
-import { AbrNameSearchResults, ConfirmDialog, EmptyState } from '../../components/ui';
+import { AbrNameSearchResults, ConfirmDialog, EmptyState, SearchSelect } from '../../components/ui';
 import ReferredByPicker from '../../components/ReferredByPicker';
 import ReferrerPicker, { type PickedReferrer } from '../../components/ReferrerPicker';
 import ProgressLink from '../../components/ProgressLink';
@@ -2996,10 +2996,15 @@ function LeadEditor({
         <ReferrerPicker value={referrer} onChange={setReferrer} />
         <ReferredByPicker value={referredBy} onChange={setReferredBy} />
         {brokers.length > 0 && (
-          <select className="led-input" value={brokerId} onChange={(e) => setBrokerId(e.target.value)} style={{ cursor: 'pointer' }}>
-            <option value="">Unassigned</option>
-            {brokers.map((b) => <option key={b.id} value={b.id}>{b.full_name}</option>)}
-          </select>
+          <SearchSelect
+            ariaLabel="Broker"
+            className="led-input"
+            options={brokers.map((b) => ({ value: b.id, label: b.full_name }))}
+            value={brokerId}
+            onChange={setBrokerId}
+            emptyLabel="Unassigned"
+            placeholder="Search brokers…"
+          />
         )}
         <textarea className="led-input" placeholder="What are they after?" value={notes} onChange={(e) => setNotes(e.target.value)} rows={3} style={{ resize: 'vertical' }} />
         <p className="led-caption" style={{ margin: 0 }}>

@@ -115,10 +115,16 @@ export default function LedgerPayeesPanel({ payees, isOwner, onChanged }: {
   };
 
   const [showStaff, setShowStaff] = useState(false);
+  const [search, setSearch] = useState('');
+  const q = search.trim().toLowerCase();
   // Every admin and broker is a possible payee; list them only on request, or
   // once they've a usual cut or notes recorded.
-  const shown = payees.filter((p) => (showInactive || p.is_active)
-    && (showStaff || p.kind !== 'staff' || !p.is_portal || p.notes || p.default_share_amount != null || p.default_share_percent != null));
+  // A search looks through everyone — staff and inactive included — since
+  // that is usually why someone is searching.
+  const shown = q
+    ? payees.filter((p) => [p.name, p.organization_name, p.party.abn, p.party.email].some((v) => v?.toLowerCase().includes(q)))
+    : payees.filter((p) => (showInactive || p.is_active)
+      && (showStaff || p.kind !== 'staff' || !p.is_portal || p.notes || p.default_share_amount != null || p.default_share_percent != null));
   const inputCls = 'led-input !h-9 w-full text-[13px]';
   const labelCls = 'mb-1 block text-[12px] font-medium text-[var(--led-ink-2)]';
   const field = (k: keyof Form, label: string, placeholder?: string) => (
@@ -135,7 +141,15 @@ export default function LedgerPayeesPanel({ payees, isOwner, onChanged }: {
           <h2 className="text-[14px] font-semibold text-foreground">Payees</h2>
           <p className="text-[12px] text-muted-foreground">Referrers, team members paid a cut, and people paid outside the portal. Only admins with ledger access see this.</p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <input
+            type="search"
+            className="led-input !h-8 w-full sm:w-56 text-[12.5px]"
+            placeholder="Search payees…"
+            aria-label="Search payees"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
           <label className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
             <input type="checkbox" checked={showStaff} onChange={(e) => setShowStaff(e.target.checked)} /> Show all team members
           </label>
@@ -189,7 +203,7 @@ export default function LedgerPayeesPanel({ payees, isOwner, onChanged }: {
               </tr>
             ))}
             {shown.length === 0 && (
-              <tr><td colSpan={8} className="px-3 py-6 text-muted-foreground">No payees yet.</td></tr>
+              <tr><td colSpan={8} className="px-3 py-6 text-muted-foreground">{q ? `Nobody matches “${search.trim()}”.` : 'No payees yet.'}</td></tr>
             )}
           </tbody>
         </table>

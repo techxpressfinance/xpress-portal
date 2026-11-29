@@ -103,6 +103,9 @@ class CommitmentLineUpdate(BaseModel):
     # close the earlier contract(s), or keep them active alongside this one.
     close_previous: Optional[list[PreviousContractClosure]] = Field(default=None, max_length=50)
     keep_duplicates: bool = False
+    # Where the contract stands: running (on the schedule) or closed as paid
+    # off / sold / refinanced (off the totals and exports). Omitted = unchanged.
+    contract_status: Optional[Literal["running", "paid_off", "sold", "refinanced"]] = None
 
     @field_validator("vin")
     @classmethod

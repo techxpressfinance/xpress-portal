@@ -22,3 +22,5 @@ export { default as LoanTypeIcon } from './LoanTypeIcon';
 export { default as AssetHoverIcon } from './AssetHoverIcon';
 export { default as InviteLinkBox } from './InviteLinkBox';
 export { default as SpecialtyPicker } from './SpecialtyPicker';
+export { default as SearchSelect } from './SearchSelect';
+export type { SearchSelectOption } from './SearchSelect';

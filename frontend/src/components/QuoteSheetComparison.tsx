@@ -173,19 +173,26 @@ function TermBlock({ group, accent, isClientView, showInterestRate, showTotalInt
     return (
       <div className="flex-1 w-full min-w-0">
         <div className="space-y-0">
-          <Row label={`${assetDescription} price`} value={<Money v={opt.purchase_price} />} color={accent} />
-          <Row label="Deposit" value={<Money v={opt.deposit} />} color={accent} />
+          {/* The client sees what they'll pay — not the asset's price, deposit or balloon. */}
+          {!isClientView && (
+            <>
+              <Row label={`${assetDescription} price`} value={<Money v={opt.purchase_price} />} color={accent} />
+              <Row label="Deposit" value={<Money v={opt.deposit} />} color={accent} />
+            </>
+          )}
           <Row
             label="Amount to be Financed"
             value={<Money v={isClientView ? clientLoanAmount : opt.loan_amount} />}
             color={accent}
           />
           <Row label="Term" value={`${termMonths} months`} color={accent} />
-          <Row
-            label={(opt.balloon_residual ?? 0) > 0 ? balloonLabel : 'Balloon'}
-            value={<Money v={opt.balloon_residual ?? 0} />}
-            color={accent}
-          />
+          {!isClientView && (
+            <Row
+              label={(opt.balloon_residual ?? 0) > 0 ? balloonLabel : 'Balloon'}
+              value={<Money v={opt.balloon_residual ?? 0} />}
+              color={accent}
+            />
+          )}
           <Row label="Repayments (month)" value={<Money v={opt.repayment_monthly} />} bold color={accent} />
           {!isClientView && (
             <Row label="Rate of Interest" value={fmtPercent(opt.interest_rate)} color={accent} />
@@ -384,8 +391,11 @@ export default function QuoteSheetComparison({
       ...(clientName ? [{ label: 'Client', value: clientName, wide: true }] : []),
       { label: 'Asset', value: assetDescription !== 'Asset' ? assetDescription : '—', wide: true },
       ...(lenderName ? [{ label: 'Lender', value: lenderName, wide: true }] : []),
-      { label: 'Drive-away price', value: <Money v={first.purchase_price} /> },
-      { label: 'Deposit', value: <Money v={first.deposit} /> },
+      // The client copy shows what they'll pay, not the price, deposit or balloon.
+      ...(!isClientView ? [
+        { label: 'Drive-away price', value: <Money v={first.purchase_price} /> },
+        { label: 'Deposit', value: <Money v={first.deposit} /> },
+      ] : []),
       { label: 'Amount financed', value: <Money v={isClientView ? clientLoanAmt0 : first.loan_amount} />, gold: true },
       { label: 'Scenarios', value: `${shownOptionCount} Option${shownOptionCount !== 1 ? 's' : ''}` },
     ];
@@ -634,10 +644,12 @@ export default function QuoteSheetComparison({
             };
 
             const tableRows: { label: string; bold?: boolean; wrap?: boolean; render: (o: QuoteOption) => ReactNode }[] = [
-              { label: `${assetDescription} price`, render: o => <Money v={o.purchase_price} /> },
-              { label: 'Deposit', render: o => <Money v={o.deposit} /> },
+              ...(!isClientView ? [
+                { label: `${assetDescription} price`, render: (o: QuoteOption) => <Money v={o.purchase_price} /> },
+                { label: 'Deposit', render: (o: QuoteOption) => <Money v={o.deposit} /> },
+              ] : []),
               { label: 'Amount financed', render: o => <Money v={isClientView ? clientAmt(o) : o.loan_amount} /> },
-              { label: 'Balloon', render: o => <Money v={o.balloon_residual ?? 0} /> },
+              ...(!isClientView ? [{ label: 'Balloon', render: (o: QuoteOption) => <Money v={o.balloon_residual ?? 0} /> }] : []),
               { label: 'Monthly repayment', bold: true, wrap: true, render: renderMonthly },
               ...(showWeekly
                 ? [{ label: 'Weekly equivalent', render: (o: QuoteOption) => <Money v={o.repayment_weekly} /> }]
@@ -764,7 +776,7 @@ export default function QuoteSheetComparison({
             : <Money v={o.repayment_monthly} />;
           // Third metric: balloon if present, else weekly (when shown), else
           // fall back to total interest so the callout keeps three columns.
-          const thirdMetric = balloonAmt > 0
+          const thirdMetric = balloonAmt > 0 && !isClientView
             ? { label: `Balloon at Month ${o.loan_term_months ?? preferredGroup.termMonths}`, value: <Money v={balloonAmt} /> }
             : showWeekly
               ? { label: 'Weekly Equivalent', value: <Money v={o.repayment_weekly} /> }

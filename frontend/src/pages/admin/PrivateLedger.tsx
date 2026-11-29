@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import api from '../../api/client';
 import { useToast } from '../../components/Toast';
 import { useConfirm } from '../../hooks/useConfirm';
-import { Button, Card, PageHeader } from '../../components/ui';
+import { Button, Card, PageHeader, SearchSelect } from '../../components/ui';
 import { ListSkeleton } from '../../components/ui/Skeletons';
 import NotFound from '../../components/NotFound';
 import XpressPrintHeader from '../../components/print/XpressPrintHeader';
@@ -15,7 +15,7 @@ import LedgerNewDealModal from '../../components/ledger/LedgerNewDealModal';
 import LedgerReceiptsTab from '../../components/ledger/LedgerReceiptsTab';
 import LedgerSummaryCards from '../../components/ledger/LedgerSummaryCards';
 import LedgerMenu from '../../components/ledger/LedgerMenu';
-import { LedgerPaymentModal } from '../../components/ledger/LedgerExtraPayments';
+import LedgerExtraPaymentsPanel, { LedgerPaymentModal } from '../../components/ledger/LedgerExtraPayments';
 import { downloadElementPdf } from '../../lib/pdfExport';
 import { A4_PRINT_WIDTH_PX, PRINT_INSET } from '../../lib/printPage';
 import { formatDate, getErrorMessage } from '../../lib/utils';
@@ -85,6 +85,8 @@ export default function PrivateLedger() {
   const [exporting, setExporting] = useState<'xlsx' | 'split' | 'pdf' | null>(null);
   const [printing, setPrinting] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  // Settled deals tab: the full report, or just the period's extra payments.
+  const [onlyExtras, setOnlyExtras] = useState(false);
   const [invoices, setInvoices] = useState<LedgerInvoice[]>([]);
   const [openInvoice, setOpenInvoice] = useState<LedgerInvoice | null>(null);
 
@@ -154,6 +156,7 @@ export default function PrivateLedger() {
   const viewed = applyGstView(allColumns, columnKeys, view.gst);
   const shownColumns = viewed.length ? viewed : applyGstView(allColumns, pickable.map((c) => c.key), view.gst);
   const summary = view.layout === 'summary';
+  const extrasView = onlyExtras && can('referrers');
   const reportName = presetReportName(preset);
 
   const applyPreset = (key: string) => {
@@ -340,13 +343,20 @@ export default function PrivateLedger() {
                 <input type="date" aria-label="To" className={filterCls} value={range.to} onChange={(e) => setRange((r) => ({ ...r, to: e.target.value }))} />
               </>
             )}
-            {tab === 'deals' && brokers.length > 0 && (
-              <select className={filterCls} aria-label="Whose deals" value={brokerId} onChange={(e) => setBrokerId(e.target.value)}>
-                <option value="">Everyone&rsquo;s deals</option>
-                {brokers.map((b) => <option key={b.id} value={b.id}>{b.full_name}</option>)}
-              </select>
+            {tab === 'deals' && !extrasView && brokers.length > 0 && (
+              <div className="w-48">
+                <SearchSelect
+                  ariaLabel="Whose deals"
+                  className={filterCls.replace('!w-auto', '')}
+                  options={brokers.map((b) => ({ value: b.id, label: b.full_name }))}
+                  value={brokerId}
+                  onChange={setBrokerId}
+                  emptyLabel="Everyone’s deals"
+                  placeholder="Search brokers…"
+                />
+              </div>
             )}
-            {tab === 'deals' && (
+            {tab === 'deals' && !extrasView && (
               <select className={filterCls} aria-label="Category" value={category} onChange={(e) => setCategory(e.target.value as LedgerCategoryFilter | '')}>
                 <option value="">All categories</option>
                 {(Object.keys(categoryFilters) as LedgerCategoryFilter[]).map((k) => <option key={k} value={k}>{categoryFilters[k]}</option>)}
@@ -364,170 +374,192 @@ export default function PrivateLedger() {
             <>
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <div className="led-segment" role="radiogroup" aria-label="Report layout">
-                    {([['detailed', 'Every deal'], ['summary', 'Totals only']] as [ReportLayout, string][]).map(([v, label]) => (
-                      <button
-                        key={v}
-                        type="button"
-                        role="radio"
-                        aria-checked={view.layout === v}
-                        className={view.layout === v ? 'led-active' : ''}
-                        onClick={() => updateView({ layout: v })}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="led-segment" role="radiogroup" aria-label="GST">
-                    {([['ex', 'Ex GST'], ['inc', 'Inc GST'], ['all', 'Ex + GST + inc']] as [GstView, string][]).map(([v, label]) => (
-                      <button
-                        key={v}
-                        type="button"
-                        role="radio"
-                        aria-checked={view.gst === v}
-                        title={GST_VIEW_LABEL[v]}
-                        className={view.gst === v ? 'led-active' : ''}
-                        onClick={() => updateView({ gst: v })}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                  {!summary && pipeline.length > 0 && (
-                    <label className="ml-1 inline-flex items-center gap-1.5 text-[12.5px] text-[var(--led-ink-2)]">
-                      <input type="checkbox" checked={view.showPipeline} onChange={(e) => updateView({ showPipeline: e.target.checked })} />
-                      Pipeline ({pipeline.length})
-                    </label>
+                  {can('referrers') && (
+                    <div className="led-segment" role="radiogroup" aria-label="Show">
+                      {([[false, 'Deals & extra payments'], [true, 'Extra payments only']] as [boolean, string][]).map(([v, label]) => (
+                        <button key={label} type="button" role="radio" aria-checked={onlyExtras === v} className={onlyExtras === v ? 'led-active' : ''} onClick={() => setOnlyExtras(v)}>
+                          {label}
+                        </button>
+                      ))}
+                    </div>
                   )}
+                  {!extrasView && (<>
+                    <div className="led-segment" role="radiogroup" aria-label="Report layout">
+                      {([['detailed', 'Every deal'], ['summary', 'Totals only']] as [ReportLayout, string][]).map(([v, label]) => (
+                        <button
+                          key={v}
+                          type="button"
+                          role="radio"
+                          aria-checked={view.layout === v}
+                          className={view.layout === v ? 'led-active' : ''}
+                          onClick={() => updateView({ layout: v })}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="led-segment" role="radiogroup" aria-label="GST">
+                      {([['ex', 'Ex GST'], ['inc', 'Inc GST'], ['all', 'Ex + GST + inc']] as [GstView, string][]).map(([v, label]) => (
+                        <button
+                          key={v}
+                          type="button"
+                          role="radio"
+                          aria-checked={view.gst === v}
+                          title={GST_VIEW_LABEL[v]}
+                          className={view.gst === v ? 'led-active' : ''}
+                          onClick={() => updateView({ gst: v })}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    {!summary && pipeline.length > 0 && (
+                      <label className="ml-1 inline-flex items-center gap-1.5 text-[12.5px] text-[var(--led-ink-2)]">
+                        <input type="checkbox" checked={view.showPipeline} onChange={(e) => updateView({ showPipeline: e.target.checked })} />
+                        Pipeline ({pipeline.length})
+                      </label>
+                    )}
 
-                  <div className="ml-auto flex flex-wrap items-center gap-2">
-                    <LedgerMenu label={`Columns · ${shownColumns.length}`}>
-                      {(close) => (
-                        <>
-                          <p className="led-label px-1 pb-1">Quick setup</p>
-                          <div className="space-y-0.5 pb-2 mb-2 border-b border-border">
-                            {REPORT_PRESETS.map((p) => (
-                              <button
-                                key={p.key}
-                                type="button"
-                                className="block w-full rounded px-1.5 py-1 text-left hover:bg-[var(--led-surface-2)]"
-                                onClick={() => { applyPreset(p.key); close(); }}
-                              >
-                                <span className="block text-[12.5px] font-medium text-foreground">{p.label}</span>
-                                <span className="block text-[11.5px] text-muted-foreground">{p.hint}</span>
-                              </button>
-                            ))}
-                          </div>
-                          <div className="flex items-center justify-between px-1 pb-1">
-                            <span className="led-label">Columns</span>
-                            <span className="flex gap-3 text-[11.5px]">
-                              <button type="button" className="text-[var(--led-accent)] hover:underline" onClick={() => { const all = pickable.map((c) => c.key); setColumnKeys(all); saveColumnPref(all); }}>All</button>
-                              <button type="button" className="text-[var(--led-accent)] hover:underline" onClick={() => { setColumnKeys(DEFAULT_LEDGER_COLUMNS); saveColumnPref(DEFAULT_LEDGER_COLUMNS); }}>Sheet layout</button>
-                            </span>
-                          </div>
-                          {pickable.map((c) => (
-                            <label key={c.key} className="flex items-center gap-2 rounded px-1 py-1 text-[12.5px] hover:bg-[var(--led-surface-2)]">
-                              <input
-                                type="checkbox"
-                                checked={c.gst_group ? shownColumns.some((x) => x.gst_group === c.gst_group) : columnKeys.includes(c.key)}
-                                onChange={() => toggleColumn(c.key)}
-                              />
-                              {figureLabel(c)}
-                            </label>
-                          ))}
-                        </>
-                      )}
-                    </LedgerMenu>
-                    {can('export') && (
-                      <LedgerMenu label={exporting ? 'Preparing…' : 'Export'} width="w-64">
+                    <div className="ml-auto flex flex-wrap items-center gap-2">
+                      <LedgerMenu label={`Columns · ${shownColumns.length}`}>
                         {(close) => (
                           <>
-                            <button type="button" disabled={Boolean(exporting)} className="block w-full rounded px-1.5 py-1.5 text-left text-[12.5px] font-medium hover:bg-[var(--led-surface-2)]" onClick={() => { close(); exportXlsx(); }}>
-                              Excel workbook{categoryName ? ` — ${categoryName}` : ''}
-                            </button>
-                            <button type="button" disabled={Boolean(exporting)} className="block w-full rounded px-1.5 py-1.5 text-left text-[12.5px] font-medium hover:bg-[var(--led-surface-2)]" onClick={() => { close(); exportXlsx(true); }}>
-                              Excel — a sheet per category
-                              <span className="block text-[11.5px] font-normal text-muted-foreground">Asset finance, home loans and commercial, separately</span>
-                            </button>
-                            <button type="button" disabled={Boolean(exporting)} className="block w-full rounded px-1.5 py-1.5 text-left text-[12.5px] font-medium hover:bg-[var(--led-surface-2)]" onClick={() => { close(); exportPdf(); }}>
-                              PDF (landscape)
-                            </button>
-                            <p className="mt-1 border-t border-border px-1.5 pt-2 text-[11.5px] text-muted-foreground">
-                              Uses the period, category, layout, GST view and columns on screen.
-                              {category && <> A single category has no volume bonus received or final profit — those belong to the whole month.</>}
-                              {!summary && <> Excel also adds an extra-payments sheet{view.showPipeline ? ' and a pipeline sheet' : ''}.</>}
-                            </p>
+                            <p className="led-label px-1 pb-1">Quick setup</p>
+                            <div className="space-y-0.5 pb-2 mb-2 border-b border-border">
+                              {REPORT_PRESETS.map((p) => (
+                                <button
+                                  key={p.key}
+                                  type="button"
+                                  className="block w-full rounded px-1.5 py-1 text-left hover:bg-[var(--led-surface-2)]"
+                                  onClick={() => { applyPreset(p.key); close(); }}
+                                >
+                                  <span className="block text-[12.5px] font-medium text-foreground">{p.label}</span>
+                                  <span className="block text-[11.5px] text-muted-foreground">{p.hint}</span>
+                                </button>
+                              ))}
+                            </div>
+                            <div className="flex items-center justify-between px-1 pb-1">
+                              <span className="led-label">Columns</span>
+                              <span className="flex gap-3 text-[11.5px]">
+                                <button type="button" className="text-[var(--led-accent)] hover:underline" onClick={() => { const all = pickable.map((c) => c.key); setColumnKeys(all); saveColumnPref(all); }}>All</button>
+                                <button type="button" className="text-[var(--led-accent)] hover:underline" onClick={() => { setColumnKeys(DEFAULT_LEDGER_COLUMNS); saveColumnPref(DEFAULT_LEDGER_COLUMNS); }}>Sheet layout</button>
+                              </span>
+                            </div>
+                            {pickable.map((c) => (
+                              <label key={c.key} className="flex items-center gap-2 rounded px-1 py-1 text-[12.5px] hover:bg-[var(--led-surface-2)]">
+                                <input
+                                  type="checkbox"
+                                  checked={c.gst_group ? shownColumns.some((x) => x.gst_group === c.gst_group) : columnKeys.includes(c.key)}
+                                  onChange={() => toggleColumn(c.key)}
+                                />
+                                {figureLabel(c)}
+                              </label>
+                            ))}
                           </>
                         )}
                       </LedgerMenu>
-                    )}
-                    {isOwner && <Button size="sm" variant="secondary" onClick={() => setEditingPayment('new')}>Add extra payment</Button>}
-                    {isOwner && <Button size="sm" onClick={() => setAddingDeal(true)}>Add deal</Button>}
-                  </div>
+                      {can('export') && (
+                        <LedgerMenu label={exporting ? 'Preparing…' : 'Export'} width="w-64">
+                          {(close) => (
+                            <>
+                              <button type="button" disabled={Boolean(exporting)} className="block w-full rounded px-1.5 py-1.5 text-left text-[12.5px] font-medium hover:bg-[var(--led-surface-2)]" onClick={() => { close(); exportXlsx(); }}>
+                                Excel workbook{categoryName ? ` — ${categoryName}` : ''}
+                              </button>
+                              <button type="button" disabled={Boolean(exporting)} className="block w-full rounded px-1.5 py-1.5 text-left text-[12.5px] font-medium hover:bg-[var(--led-surface-2)]" onClick={() => { close(); exportXlsx(true); }}>
+                                Excel — a sheet per category
+                                <span className="block text-[11.5px] font-normal text-muted-foreground">Asset finance, home loans and commercial, separately</span>
+                              </button>
+                              <button type="button" disabled={Boolean(exporting)} className="block w-full rounded px-1.5 py-1.5 text-left text-[12.5px] font-medium hover:bg-[var(--led-surface-2)]" onClick={() => { close(); exportPdf(); }}>
+                                PDF (landscape)
+                              </button>
+                              <p className="mt-1 border-t border-border px-1.5 pt-2 text-[11.5px] text-muted-foreground">
+                                Uses the period, category, layout, GST view and columns on screen.
+                                {category && <> A single category has no volume bonus received or final profit — those belong to the whole month.</>}
+                                {!summary && <> Excel also adds an extra-payments sheet{view.showPipeline ? ' and a pipeline sheet' : ''}.</>}
+                              </p>
+                            </>
+                          )}
+                        </LedgerMenu>
+                      )}
+                      {isOwner && <Button size="sm" variant="secondary" onClick={() => setEditingPayment('new')}>Add extra payment</Button>}
+                      {isOwner && <Button size="sm" onClick={() => setAddingDeal(true)}>Add deal</Button>}
+                    </div>
+                  </>)}
                 </div>
               </div>
 
-              {loading && !data ? (
-                <ListSkeleton />
-              ) : !report.months.length ? (
-                <Card>
-                  <p className="text-[13px] text-muted-foreground">
-                    No deals settled in this period. A deal joins the report the day it settles, with its client and entity
-                    {pipeline.length ? ' — deals already past Started are in the pipeline below.' : '.'}
-                  </p>
-                </Card>
-              ) : (
-                <div className="space-y-2">
-                  <LedgerDealsTable
-                    rows={data?.deals ?? []}
-                    report={report}
-                    payments={data?.extra_payments ?? []}
-                    columns={shownColumns}
-                    summary={summary}
-                    gstView={view.gst}
-                    onEdit={isOwner ? setEditing : undefined}
-                    onEditPayment={isOwner ? setEditingPayment : undefined}
-                    onSaveVbReceived={isOwner ? saveVbReceived : undefined}
-                  />
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-[11.5px] text-muted-foreground">
-                    <span>{gstCaption}</span>
-                    {!summary && (
-                      <>
-                        {(Object.keys(CATEGORY_STYLE) as LedgerCategory[]).map((k) => (
-                          <span key={k} className="inline-flex items-center gap-1.5">
-                            <span className={`h-2 w-2 rounded-full ${CATEGORY_STYLE[k].dot}`} />
-                            {CATEGORY_STYLE[k].label}
-                          </span>
-                        ))}
-                        <span className="text-[var(--led-danger)]">Red = clawback — at the bottom of the month it happened</span>
-                        {isOwner && <span className="italic">Italic = from the application, not entered</span>}
-                        {(data?.extra_payments?.length ?? 0) > 0 && (
-                          <span className="inline-flex items-center gap-1.5">
-                            <span className="h-2.5 w-2.5 rounded-sm bg-[var(--led-violet-tint)]" />
-                            Extra payment — counts in the month it was paid
-                          </span>
-                        )}
-                        {isOwner && <span>Click a deal or payment to edit it</span>}
-                      </>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {view.showPipeline && !summary && pipeline.length > 0 && (
-                <section className="space-y-2 pt-2">
-                  <div>
-                    <h2 className="text-[14px] font-semibold text-foreground">
-                      Pipeline <span className="font-normal text-muted-foreground">· asset finance past Started, not yet settled</span>
-                    </h2>
-                    <p className="text-[12px] text-muted-foreground">
-                      Not in any total above — each deal joins the report in the month it settles. Figures come from lender
-                      pricing until you enter your own.
+              {extrasView ? (
+                <LedgerExtraPaymentsPanel
+                  range={range}
+                  isOwner={isOwner}
+                  payees={payees}
+                  dealOptions={dealOptions}
+                  refreshKey={refreshKey}
+                  onChanged={() => setRefreshKey((k) => k + 1)}
+                />
+              ) : (<>
+                {loading && !data ? (
+                  <ListSkeleton />
+                ) : !report.months.length ? (
+                  <Card>
+                    <p className="text-[13px] text-muted-foreground">
+                      No deals settled in this period. A deal joins the report the day it settles, with its client and entity
+                      {pipeline.length ? ' — deals already past Started are in the pipeline below.' : '.'}
                     </p>
+                  </Card>
+                ) : (
+                  <div className="space-y-2">
+                    <LedgerDealsTable
+                      rows={data?.deals ?? []}
+                      report={report}
+                      payments={data?.extra_payments ?? []}
+                      columns={shownColumns}
+                      summary={summary}
+                      gstView={view.gst}
+                      onEdit={isOwner ? setEditing : undefined}
+                      onEditPayment={isOwner ? setEditingPayment : undefined}
+                      onSaveVbReceived={isOwner ? saveVbReceived : undefined}
+                    />
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-[11.5px] text-muted-foreground">
+                      <span>{gstCaption}</span>
+                      {!summary && (
+                        <>
+                          {(Object.keys(CATEGORY_STYLE) as LedgerCategory[]).map((k) => (
+                            <span key={k} className="inline-flex items-center gap-1.5">
+                              <span className={`h-2 w-2 rounded-full ${CATEGORY_STYLE[k].dot}`} />
+                              {CATEGORY_STYLE[k].label}
+                            </span>
+                          ))}
+                          <span className="text-[var(--led-danger)]">Red = clawback — at the bottom of the month it happened</span>
+                          {isOwner && <span className="italic">Italic = from the application, not entered</span>}
+                          {(data?.extra_payments?.length ?? 0) > 0 && (
+                            <span className="inline-flex items-center gap-1.5">
+                              <span className="h-2.5 w-2.5 rounded-sm bg-[var(--led-violet-tint)]" />
+                              Extra payment — counts in the month it was paid
+                            </span>
+                          )}
+                          {isOwner && <span>Click a deal or payment to edit it</span>}
+                        </>
+                      )}
+                    </div>
                   </div>
-                  <LedgerPipelineTable rows={pipeline} totals={data?.pipeline_totals} columns={shownColumns} gstView={view.gst} onEdit={isOwner ? setEditing : undefined} />
-                </section>
-              )}
+                )}
+
+                {view.showPipeline && !summary && pipeline.length > 0 && (
+                  <section className="space-y-2 pt-2">
+                    <div>
+                      <h2 className="text-[14px] font-semibold text-foreground">
+                        Pipeline <span className="font-normal text-muted-foreground">· asset finance past Started, not yet settled</span>
+                      </h2>
+                      <p className="text-[12px] text-muted-foreground">
+                        Not in any total above — each deal joins the report in the month it settles. Figures come from lender
+                        pricing until you enter your own.
+                      </p>
+                    </div>
+                    <LedgerPipelineTable rows={pipeline} totals={data?.pipeline_totals} columns={shownColumns} gstView={view.gst} onEdit={isOwner ? setEditing : undefined} />
+                  </section>
+                )}
+              </>)}
             </>
           )}
         </>

@@ -716,6 +716,7 @@ export default function TaxInvoicePanel({
                       <div className="sm:col-span-2 lg:col-span-3">
                         <AssetIdentifierFields
                           idPrefix={`ti-${invoice.id}`}
+                          vinCheck={{ applicationId, excludeKind: 'tax_invoice', excludeId: invoice.id }}
                           labelClassName="block text-[11.5px] text-muted-foreground mb-1"
                           disabled={locked}
                           value={readAssetIdentifier({

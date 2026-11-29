@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import api from '../../api/client';
 import { useToast } from '../Toast';
 import { useConfirm } from '../../hooks/useConfirm';
-import { Button, Card } from '../ui';
+import { Button, Card, SearchSelect } from '../ui';
 import { formatDate, getErrorMessage } from '../../lib/utils';
 import { extraPaymentStatusText, formatLedgerMoney, PAYMENT_CATEGORY_LABEL, PAYMENT_METHODS } from '../../lib/ledger';
 import type { LedgerExtraPayment, LedgerPayee, LedgerPaymentCategory } from '../../types';
@@ -39,22 +39,22 @@ export function PayeeSelect({ payees, value, onChange, className, placeholder = 
   exclude?: Set<string>;
 }) {
   const shown = payees.filter((p) => (p.is_active || p.key === value) && !exclude?.has(p.key));
-  const referrers = shown.filter((p) => p.kind !== 'staff');
-  const staff = shown.filter((p) => p.kind === 'staff');
+  // Referrers first, then staff — the same split the old <optgroup>s made.
+  const options = [...shown.filter((p) => p.kind !== 'staff'), ...shown.filter((p) => p.kind === 'staff')].map((p) => ({
+    value: p.key,
+    label: payeeOptionLabel(p),
+    detail: [p.party.abn ? `ABN ${p.party.abn}` : '', p.party.email ?? ''].filter(Boolean).join(' · ') || undefined,
+    group: p.kind === 'staff' ? 'Staff' : 'Referrers',
+  }));
   return (
-    <select className={className} value={value} onChange={(e) => onChange(e.target.value)}>
-      <option value="">{placeholder}</option>
-      {referrers.length > 0 && (
-        <optgroup label="Referrers">
-          {referrers.map((p) => <option key={p.key} value={p.key}>{payeeOptionLabel(p)}</option>)}
-        </optgroup>
-      )}
-      {staff.length > 0 && (
-        <optgroup label="Staff">
-          {staff.map((p) => <option key={p.key} value={p.key}>{payeeOptionLabel(p)}</option>)}
-        </optgroup>
-      )}
-    </select>
+    <SearchSelect
+      ariaLabel="Payee"
+      className={className}
+      options={options}
+      value={value}
+      onChange={onChange}
+      placeholder={placeholder === 'Choose…' ? 'Search referrers and staff…' : placeholder}
+    />
   );
 }
 
@@ -77,6 +77,9 @@ export function LedgerPaymentModal({ payment, payees, dealOptions, defaultPayeeK
   const [category, setCategory] = useState<LedgerPaymentCategory>(payment?.category ?? 'extra_service');
   const [description, setDescription] = useState(payment?.description ?? '');
   const [amount, setAmount] = useState(payment ? String(payment.amount_ex_gst) : '');
+  // Whether the amount box holds the ex- or inc-GST figure. Only ex GST is
+  // stored, so an inc-GST entry is converted on the way out.
+  const [amountMode, setAmountMode] = useState<'ex' | 'inc'>('ex');
   const [gst, setGst] = useState<'auto' | 'yes' | 'no'>(payment?.gst_set ? (payment.gst ? 'yes' : 'no') : 'auto');
   const [dealKey, setDealKey] = useState(payment?.deal_key ?? '');
   const [status, setStatus] = useState<'unpaid' | 'scheduled' | 'paid'>(payment?.status ?? 'unpaid');
@@ -96,9 +99,27 @@ export function LedgerPaymentModal({ payment, payees, dealOptions, defaultPayeeK
   }, []);
 
   const payee = payees.find((p) => p.key === payeeKey);
-  const ex = toNum(amount) ?? 0;
   const gstOn = gst === 'auto' ? Boolean(payee?.gst_registered) : gst === 'yes';
+  const typed = toNum(amount);
+  const exFor = (n: number | null) => (n == null ? null : amountMode === 'inc' && gstOn ? round2(n / 1.1) : n);
+  const exAmount = exFor(typed);
+  const ex = exAmount ?? 0;
   const gstAmount = gstOn ? round2(ex * 0.1) : 0;
+  // GST is worked out to the cent from the ex figure, so about one inc-GST
+  // total in eleven can't be hit exactly — say which it lands on instead.
+  const incDrift = amountMode === 'inc' && typed != null && round2(ex + gstAmount) !== round2(typed);
+  const switchAmountMode = (next: 'ex' | 'inc') => {
+    if (next === amountMode) return;
+    // Keep the box showing the same payment in the other terms.
+    if (typed != null && gstOn) setAmount(String(next === 'inc' ? round2(ex + gstAmount) : ex));
+    setAmountMode(next);
+  };
+  // A scheduled date is what makes a payment scheduled; clearing it undoes that.
+  const pickScheduled = (value: string) => {
+    setScheduledOn(value);
+    if (value && status === 'unpaid') setStatus('scheduled');
+    if (!value && status === 'scheduled') setStatus('unpaid');
+  };
   // A staff member's payment is usually a bonus; a referrer's, extra work.
   const pickPayee = (key: string) => {
     setPayeeKey(key);
@@ -108,7 +129,7 @@ export function LedgerPaymentModal({ payment, payees, dealOptions, defaultPayeeK
 
   const save = async () => {
     if (!payeeKey) { toast('Choose who is paid', 'error'); return; }
-    if (toNum(amount) == null) { toast('Enter the amount (ex GST)', 'error'); return; }
+    if (exAmount == null) { toast(`Enter the amount (${amountMode === 'inc' ? 'inc' : 'ex'} GST)`, 'error'); return; }
     if (status === 'paid' && !paidOn) { toast('Enter the date it was paid', 'error'); return; }
     if (status === 'scheduled' && !scheduledOn) { toast('Enter the date it is scheduled for', 'error'); return; }
     const body = {
@@ -116,7 +137,7 @@ export function LedgerPaymentModal({ payment, payees, dealOptions, defaultPayeeK
       payment_date: date,
       category,
       description: description.trim() || null,
-      amount: toNum(amount),
+      amount: exAmount,
       gst: gst === 'auto' ? null : gst === 'yes',
       deal_key: dealKey || null,
       status,
@@ -196,10 +217,19 @@ export function LedgerPaymentModal({ payment, payees, dealOptions, defaultPayeeK
           <span className={labelCls}>Description</span>
           <input className={inputCls} value={description} placeholder="e.g. prepared FY25 financials for the lender" onChange={(e) => setDescription(e.target.value)} />
         </label>
-        <label className="block">
-          <span className={labelCls}>Amount (ex GST)</span>
-          <input className={inputCls} inputMode="decimal" value={amount} placeholder="0.00" onChange={(e) => setAmount(e.target.value)} />
-        </label>
+        <div className="block">
+          <div className="mb-1 flex items-center justify-between gap-2">
+            <label htmlFor="extra-payment-amount" className="text-[12px] font-medium text-[var(--led-ink-2)]">Amount</label>
+            <div className="led-segment !p-[2px] [&>button]:!h-5 [&>button]:!px-2 [&>button]:!text-[11.5px]" role="radiogroup" aria-label="Amount entered">
+              {(['ex', 'inc'] as const).map((m) => (
+                <button key={m} type="button" role="radio" aria-checked={amountMode === m} className={amountMode === m ? 'led-active' : ''} onClick={() => switchAmountMode(m)}>
+                  {m === 'ex' ? 'Ex GST' : 'Inc GST'}
+                </button>
+              ))}
+            </div>
+          </div>
+          <input id="extra-payment-amount" className={inputCls} inputMode="decimal" value={amount} placeholder="0.00" onChange={(e) => setAmount(e.target.value)} />
+        </div>
         <label className="block">
           <span className={labelCls}>GST</span>
           <select className={inputCls} value={gst} onChange={(e) => setGst(e.target.value as typeof gst)}>
@@ -233,7 +263,13 @@ export function LedgerPaymentModal({ payment, payees, dealOptions, defaultPayeeK
       </div>
       <p className="mt-2 text-[12.5px] text-foreground">
         {formatLedgerMoney(ex)} ex GST{gstOn && <> + {formatLedgerMoney(gstAmount)} GST = <span className="font-medium">{formatLedgerMoney(ex + gstAmount)}</span></>}
+        {amountMode === 'inc' && !gstOn && <span className="text-muted-foreground"> · no GST on this payment, so inc and ex are the same</span>}
       </p>
+      {incDrift && (
+        <p className="mt-0.5 text-[11.5px] text-muted-foreground">
+          GST is worked out to the cent from the ex-GST figure, so {formatLedgerMoney(typed ?? 0)} can&rsquo;t be hit exactly — it saves as {formatLedgerMoney(ex + gstAmount)} inc GST.
+        </p>
+      )}
 
       <div className="mt-4 grid gap-3 sm:grid-cols-4">
         <label className="block">
@@ -242,16 +278,17 @@ export function LedgerPaymentModal({ payment, payees, dealOptions, defaultPayeeK
             const next = e.target.value as typeof status;
             setStatus(next);
             if (next === 'paid' && !paidOn) setPaidOn(today());
+            if (next === 'unpaid') setScheduledOn('');
           }}>
             <option value="unpaid">Unpaid</option>
             <option value="scheduled">Scheduled</option>
             <option value="paid">Paid</option>
           </select>
         </label>
-        {status === 'scheduled' && (
+        {status !== 'paid' && (
           <label className="block">
             <span className={labelCls}>Scheduled for</span>
-            <input type="date" className={inputCls} value={scheduledOn} onChange={(e) => setScheduledOn(e.target.value)} />
+            <input type="date" className={inputCls} value={scheduledOn} onChange={(e) => pickScheduled(e.target.value)} />
           </label>
         )}
         {status === 'paid' && (

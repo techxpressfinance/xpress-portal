@@ -1539,6 +1539,13 @@ table {
   overflow: visible;
 }
 
+/* Same reason: a card that is itself the scroll container (the ledger's wide
+   deals table) needs this, since Tailwind's overflow-auto loses to .led-card's
+   overflow: hidden and the table would be clipped, not scrollable. */
+.led-card-scroll {
+  overflow: auto;
+}
+
 /* Groups are separated by space, not a rule. A divider between every group in
    a nine-item sidebar drew more lines than nav items. */
 .led-nav-group {

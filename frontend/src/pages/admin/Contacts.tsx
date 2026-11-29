@@ -6,6 +6,7 @@ import { useToast } from '../../components/Toast';
 import DuplicateReviewModal from '../../components/DuplicateReviewModal';
 import { DuplicateWarning } from '../../components/DuplicateWarning';
 import { useContactDuplicateCheck } from '../../hooks/useDuplicateCheck';
+import { duplicateEmailOwner, useContactEmailCheck, type EmailOwner } from '../../hooks/useContactEmailCheck';
 import { Card, PageHeader, Button, Badge, Input, Select, DatePicker, EmptyState, TableSkeleton } from '../../components/ui';
 import { LOAN_CATEGORIES, findLoanSubType, subTypeToLoanType } from '../../lib/constants';
 import type { Contact, KanbanBoard, KanbanBoardListItem, PaginatedResponse } from '../../types';
@@ -23,6 +24,11 @@ function NewContactModal({ onClose, onCreated }: { onClose: () => void; onCreate
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState<NewContactForm>({ first_name: '', last_name: '', email: '', phone: '', date_of_birth: '' });
   const firstRef = useRef<HTMLInputElement>(null);
+  // One email, one client — checked as it's typed, and again by the server.
+  const liveEmailOwner = useContactEmailCheck(form.email);
+  const [serverEmailOwner, setServerEmailOwner] = useState<{ email: string; owner: EmailOwner } | null>(null);
+  const emailOwner = liveEmailOwner
+    ?? (serverEmailOwner && serverEmailOwner.email === form.email.trim().toLowerCase() ? serverEmailOwner.owner : null);
   const possibleDuplicates = useContactDuplicateCheck(form);
 
   // Pipeline quick-add: creates a draft application card for the new contact.
@@ -76,6 +82,7 @@ function NewContactModal({ onClose, onCreated }: { onClose: () => void; onCreate
     e.preventDefault();
     if (!form.first_name.trim() || !form.last_name.trim()) return;
     if (addToPipeline && !subType) { toast('Choose a loan type for the pipeline card', 'error'); return; }
+    if (emailOwner) return;
     setSaving(true);
     try {
       const { data: contact } = await api.post<Contact>('/contacts', {
@@ -106,8 +113,10 @@ function NewContactModal({ onClose, onCreated }: { onClose: () => void; onCreate
         toast('Contact created, but adding it to the pipeline failed', 'error');
       }
       onCreated();
-    } catch {
-      toast('Failed to create contact', 'error');
+    } catch (err) {
+      const owner = duplicateEmailOwner(err);
+      if (owner) setServerEmailOwner({ email: form.email.trim().toLowerCase(), owner });
+      else toast('Failed to create contact', 'error');
     } finally {
       setSaving(false);
     }
@@ -143,7 +152,14 @@ function NewContactModal({ onClose, onCreated }: { onClose: () => void; onCreate
           </div>
           <div>
             <label className="block text-sm font-medium text-foreground mb-1">Email</label>
-            <Input type="email" placeholder="email@example.com" {...field('email')} />
+            <Input type="email" placeholder="email@example.com" {...field('email')} className={emailOwner ? '!border-[var(--led-danger)] !shadow-[0_0_0_3px_var(--led-danger-tint)]' : ''} aria-invalid={Boolean(emailOwner)} />
+            {emailOwner && (
+              <p role="alert" className="mt-1 text-[12px] font-medium text-[var(--led-danger)]">
+                This email is already used by{' '}
+                <Link to={`/admin/contacts/${emailOwner.id}`} target="_blank" rel="noreferrer" className="underline">{emailOwner.name}</Link>.
+                {' '}Each client needs their own email.
+              </p>
+            )}
           </div>
           <div>
             <label className="block text-sm font-medium text-foreground mb-1">Phone</label>
@@ -213,7 +229,7 @@ function NewContactModal({ onClose, onCreated }: { onClose: () => void; onCreate
 
           <div className="flex gap-3 justify-end pt-2">
             <Button type="button" variant="secondary" size="md" onClick={onClose} disabled={saving}>Cancel</Button>
-            <Button type="submit" variant="primary" size="md" loading={saving}>Create Contact</Button>
+            <Button type="submit" variant="primary" size="md" loading={saving} disabled={Boolean(emailOwner)}>Create Contact</Button>
           </div>
         </form>
       </div>

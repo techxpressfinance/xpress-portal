@@ -11,6 +11,7 @@ import { ASSET_NOTES_PLACEHOLDER, ASSET_NOTES_REQUIRED, normaliseVinLines, vinLi
 import { downloadElementPdf } from '../lib/pdfExport';
 import { A4_PRINT_WIDTH_PX, PRINT_INSET } from '../lib/printPage';
 import XpressPrintHeader from './print/XpressPrintHeader';
+import VinMatchWarning from './VinMatchWarning';
 import type {
   CommitmentColumn,
   CommitmentContractRef,
@@ -102,7 +103,7 @@ export default function CommitmentScheduleSection({ holderType, holderId }: {
   const [downloading, setDownloading] = useState(false);
   const [editing, setEditing] = useState<{ row: CommitmentRow | null; section: SectionKey } | null>(null);
   // Closing contracts outside the edit form: resolving a flagged duplicate, or by hand.
-  const [closing, setClosing] = useState<{ mode: 'resolve' | 'close'; contracts: CommitmentContractRef[] } | null>(null);
+  const [closing, setClosing] = useState<{ mode: 'resolve' | 'close'; contracts: CommitmentContractRef[]; status?: ContractClosureStatus } | null>(null);
   const [closingBusy, setClosingBusy] = useState(false);
   const [showClosed, setShowClosed] = useState(false);
   const pickerRef = useRef<HTMLDivElement>(null);
@@ -253,6 +254,17 @@ export default function CommitmentScheduleSection({ holderType, holderId }: {
     }
   };
 
+  // A closed contract switched to another closed outcome keeps its notes.
+  const changeClosedStatus = async (row: CommitmentRow, status: ContractStatus) => {
+    if (status === 'running') { await reopenContract(row); return; }
+    try {
+      const { data } = await api.patch<CommitmentSchedule>(`${base}/lines/${row.id}`, { contract_status: status });
+      setData(data);
+    } catch (err) {
+      toast(getErrorMessage(err, 'Failed to change the status'), 'error');
+    }
+  };
+
   const reopenContract = async (row: CommitmentRow) => {
     if (!(await confirm({
       title: 'Reopen this contract?',
@@ -400,8 +412,11 @@ export default function CommitmentScheduleSection({ holderType, holderId }: {
                                   Missing {row.missing.length}
                                 </span>
                               )}
+                              <ContractStatusSelect
+                                value="running"
+                                onChange={(next) => { if (next !== 'running') setClosing({ mode: 'close', contracts: [asRef(row)], status: next }); }}
+                              />
                               <Button variant="ghost" size="sm" onClick={() => setEditing({ row, section: section.key })}>Edit</Button>
-                              <Button variant="ghost" size="sm" onClick={() => setClosing({ mode: 'close', contracts: [asRef(row)] })}>Close</Button>
                               {section.key === 'other' && (
                                 <Button variant="ghost" size="sm" onClick={() => removeLine(row)}>Remove</Button>
                               )}
@@ -448,7 +463,10 @@ export default function CommitmentScheduleSection({ holderType, holderId }: {
                         {data.closed.map((row) => (
                           <tr key={row.id} className="border-b border-border/50 align-top text-muted-foreground">
                             <td className="py-2 pr-3 whitespace-nowrap">
-                              <span className="rounded bg-secondary px-1.5 py-0.5 text-[11px] font-semibold text-foreground">{row.closure?.label}</span>
+                              <ContractStatusSelect
+                                value={row.closure?.status ?? 'running'}
+                                onChange={(next) => void changeClosedStatus(row, next)}
+                              />
                             </td>
                             <td className="py-2 pr-3">{row.lender_name}</td>
                             <td className="py-2 pr-3">{row.contract_number || '—'}</td>
@@ -498,6 +516,7 @@ export default function CommitmentScheduleSection({ holderType, holderId }: {
         <ContractClosureDialog
           mode={closing.mode}
           contracts={closing.contracts}
+          initialStatus={closing.status}
           statuses={data?.closure_statuses}
           busy={closingBusy}
           onCancel={() => setClosing(null)}
@@ -623,7 +642,7 @@ const LABEL = 'block text-[11px] font-semibold text-muted-foreground uppercase t
 
 function initialForm(row: CommitmentRow | null): FormState {
   const s = (v: unknown) => (v == null ? '' : String(v));
-  if (!row) return { repayment_frequency: 'monthly' };
+  if (!row) return { repayment_frequency: 'monthly', contract_status: 'running' };
   return {
     lender_name: s(row.lender_name), identifier: s(row.contract_number), amount: s(row.amount), start_date: s(row.settled_date),
     term_months: s(row.term_months), end_date: s(row.end_date), balloon: s(row.balloon),
@@ -634,6 +653,7 @@ function initialForm(row: CommitmentRow | null): FormState {
     gst_claimed: s(row.gst_claimed), tax_invoice_date: s(row.tax_invoice_date),
     repayment_amount: s(row.edit.repayment_amount), repayment_frequency: row.edit.repayment_frequency || 'monthly',
     other_broker_name: s(row.edit.other_broker_name), notes: s(row.edit.notes),
+    contract_status: row.closure?.status ?? 'running',
   };
 }
 
@@ -742,6 +762,13 @@ function CommitmentLineModal({ base, row, isOurs, statuses, onClose, onSaved }: 
                       {f.key === 'vin' && vinLinesError(form.vin) && (
                         <p role="alert" className="mt-1 text-[12px] font-medium text-[var(--led-danger)]">{vinLinesError(form.vin)}</p>
                       )}
+                      {f.key === 'vin' && [...new Set((form.vin ?? '').split('\n').map((v) => v.trim()).filter(Boolean))].map((v) => (
+                        <VinMatchWarning
+                          key={v}
+                          vin={v}
+                          context={{ applicationId: row?.application_id, excludeKind: 'commitment', excludeId: row?.id }}
+                        />
+                      ))}
                       {f.key === 'identifier_notes' && form.serial_numbers?.trim() && !form.identifier_notes?.trim() && (
                         <p className="mt-1 text-[12px] font-medium text-[var(--led-danger)]">{ASSET_NOTES_REQUIRED}</p>
                       )}
@@ -765,6 +792,19 @@ function CommitmentLineModal({ base, row, isOurs, statuses, onClose, onSaved }: 
                       <option value="weekly">Weekly</option>
                     </Select>
                   </div>
+                </div>
+              )}
+              {group.title === 'Loan' && (
+                <div>
+                  <label className={LABEL} htmlFor="cl-status">Status</label>
+                  <Select id="cl-status" value={form.contract_status || 'running'} onChange={(e) => set('contract_status', e.target.value)}>
+                    {contractStatusOptions(form.contract_status as ContractStatus).map((o) => (
+                      <option key={o.value} value={o.value}>{o.label}</option>
+                    ))}
+                  </Select>
+                  {form.contract_status && form.contract_status !== 'running' && (
+                    <p className="mt-1 text-[11.5px] text-muted-foreground">Left off the schedule totals and downloads; listed under Closed contracts.</p>
+                  )}
                 </div>
               )}
             </div>
@@ -807,6 +847,32 @@ function CommitmentLineModal({ base, row, isOurs, statuses, onClose, onSaved }: 
   );
 }
 
+type ContractStatus = 'running' | ContractClosureStatus;
+
+/** Running, Paid off, Refinanced — plus Sold only for a contract already
+ *  marked sold, so older records still read right. */
+function contractStatusOptions(current?: ContractStatus): { value: ContractStatus; label: string }[] {
+  return [
+    { value: 'running', label: 'Running' },
+    { value: 'paid_off', label: 'Paid off' },
+    { value: 'refinanced', label: 'Refinanced' },
+    ...(current === 'sold' ? [{ value: 'sold' as const, label: 'Sold' }] : []),
+  ];
+}
+
+function ContractStatusSelect({ value, onChange }: { value: ContractStatus; onChange: (next: ContractStatus) => void }) {
+  return (
+    <select
+      aria-label="Contract status"
+      className={`led-input !h-7 !w-auto mr-1 !py-0 text-[12px] font-medium ${value === 'running' ? '' : 'text-muted-foreground'}`}
+      value={value}
+      onChange={(e) => onChange(e.target.value as ContractStatus)}
+    >
+      {contractStatusOptions(value).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+    </select>
+  );
+}
+
 const DEFAULT_CLOSURE_STATUSES: { value: ContractClosureStatus; label: string }[] = [
   { value: 'paid_off', label: 'Paid off' },
   { value: 'sold', label: 'Sold' },
@@ -825,9 +891,11 @@ const holderHref = (c: CommitmentContractRef) =>
  * - `resolve`: a row already shares a VIN/PPSR with these contracts.
  * - `close`: the desk closing one contract by hand.
  */
-function ContractClosureDialog({ mode, contracts, statuses, busy, onCancel, onConfirm, onKeepBoth }: {
+function ContractClosureDialog({ mode, contracts, statuses, initialStatus, busy, onCancel, onConfirm, onKeepBoth }: {
   mode: 'duplicate' | 'resolve' | 'close';
   contracts: CommitmentContractRef[];
+  /** The outcome already picked (from a row's status select). */
+  initialStatus?: ContractClosureStatus;
   statuses?: { value: ContractClosureStatus; label: string }[];
   busy?: boolean;
   onCancel: () => void;
@@ -836,7 +904,7 @@ function ContractClosureDialog({ mode, contracts, statuses, busy, onCancel, onCo
 }) {
   const options = statuses?.length ? statuses : DEFAULT_CLOSURE_STATUSES;
   const [answers, setAnswers] = useState<Record<string, { mark: boolean; status: ContractClosureStatus | ''; notes: string }>>(
-    () => Object.fromEntries(contracts.map((c) => [c.id, { mark: true, status: '', notes: '' }])),
+    () => Object.fromEntries(contracts.map((c) => [c.id, { mark: true, status: initialStatus ?? '', notes: '' }])),
   );
   const patch = (id: string, next: Partial<{ mark: boolean; status: ContractClosureStatus | ''; notes: string }>) =>
     setAnswers((a) => ({ ...a, [id]: { ...a[id], ...next } }));

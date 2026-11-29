@@ -144,6 +144,17 @@ def _block_identifier(block: dict) -> tuple:
     )
 
 
+def application_vins(blob: Optional[str]) -> set[str]:
+    """The VINs in an application's asset blocks (normalised; any length, so a
+    legacy short VIN still matches itself)."""
+    out = set()
+    for block in _asset_blocks(blob).values():
+        identifier_type, vin, _, _ = _block_identifier(block)
+        if identifier_type == IDENTIFIER_VIN and vin:
+            out.add(vin)
+    return out
+
+
 def check_application_assets(new_blob: Optional[str], old_blob: Optional[str] = None) -> None:
     """Refuse an application asset block whose identifier breaks the rules.
 
