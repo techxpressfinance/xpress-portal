@@ -106,8 +106,8 @@ function Fields({ fields }: { fields: Field[] }) {
     <>
       {rows.map((row, i) => (
         <div key={i} className="break-inside-avoid" style={{ display: 'flex', gap: 16, borderBottom: `1px solid ${LINE}`, padding: '5px 0' }}>
-          {row.map(([label, value]) => (
-            <div key={label} style={{ flex: 1, minWidth: 0, display: 'flex', gap: 8 }}>
+          {row.map(([label, value], j) => (
+            <div key={`${label}-${j}`} style={{ flex: 1, minWidth: 0, display: 'flex', gap: 8 }}>
               <div style={{ width: 120, flex: 'none', fontSize: 9.5, color: MUTED }}>{label}</div>
               <div style={{ flex: 1, minWidth: 0, fontSize: 10.5, color: '#111', fontWeight: 600, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{value}</div>
             </div>
@@ -139,19 +139,96 @@ function Table({ head, rows, widths }: { head: string[]; rows: ReactNode[][]; wi
   );
 }
 
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}(T[\d:.]+Z?)?$/;
+
+/** Any answer — nested objects and lists included — as label/value rows, so
+ *  nothing on the file is dropped for want of a dedicated layout. */
+function flatten(label: string, key: string, v: unknown, out: Field[]): Field[] {
+  if (v === null || v === undefined || v === '' || v === false) return out;
+  if (Array.isArray(v)) {
+    if (v.every((x) => x === null || typeof x !== 'object')) {
+      const joined = v.filter((x) => x !== null && x !== '').map((x) => formatAnswer(key, x)).join(', ');
+      if (joined) out.push([label, joined]);
+    } else {
+      v.forEach((item, i) => flatten(v.length > 1 ? `${label} ${i + 1}` : label, key, item, out));
+    }
+    return out;
+  }
+  if (typeof v === 'object') {
+    for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+      if (k === 'identifier_type') continue; // implied by which of VIN / serial prints
+      const name = IDENTIFIER_KEY_LABEL[k] ?? humanise(k);
+      flatten(label ? `${label} › ${name}` : name, k, x, out);
+    }
+    return out;
+  }
+  if (typeof v === 'string' && ISO_DATE.test(v)) out.push([label, formatDate(v)]);
+  else out.push([label, formatAnswer(key, v)]);
+  return out;
+}
+
+function parseJson(raw: string | null | undefined): unknown {
+  if (!raw) return null;
+  try { return JSON.parse(raw); } catch { return null; }
+}
+
 function partyFields(p: LoanApplicant): Field[] {
   return [
     ['Role', p.role ? humanise(p.role) : null],
+    ['Status', p.completed_at ? `Completed ${formatDate(p.completed_at)}` : p.invite_sent_at ? `Invited ${formatDate(p.invite_sent_at)}` : null],
     ['Date of birth', p.applicant_dob ? formatDate(p.applicant_dob) : null],
-    ['Email', p.applicant_email],
+    ['Gender', p.applicant_gender],
+    ['Email', p.applicant_email || p.invite_email],
     ['Mobile', p.applicant_mobile],
     ['Residency', p.applicant_residency_status],
+    ['Visa', [p.applicant_visa_category, p.applicant_visa_number].filter(Boolean).join(' · ')],
+    ['ID expiry', p.id_expiry_date ? formatDate(p.id_expiry_date) : null],
     ['Marital status', p.applicant_marital_status],
     ['Address', address(p.applicant_address, p.applicant_suburb, p.applicant_state, p.applicant_postcode)],
+    ['Employment', p.employment_category ? humanise(p.employment_category) : null],
     ['Employer', p.employer_name],
     ['Job title', p.job_title],
+    ['Industry', p.employer_industry],
+    ['Gross income', p.gross_income ? money(p.gross_income) : null],
+    ['Paid', p.income_frequency],
+    ['Previously declined', yesNo(p.previously_declined)],
+    ['Change of circumstances', yesNo(p.change_of_circumstances)],
+    ['Signed by', p.signature_name && `${p.signature_name}${p.signed_at ? ` · ${formatDate(p.signed_at)}` : ''}`],
   ];
 }
+
+/** Columns the layout prints in its own sections, or that are internal
+ *  plumbing (ids, flags, tokens, nested records shown elsewhere). Anything
+ *  else answered on the file lands in "Other details". */
+const PRINTED_OR_INTERNAL = new Set([
+  'id', 'user_id', 'user_name', 'user_email', 'user_role', 'user', 'loan_type', 'amount', 'status',
+  'assigned_broker_id', 'assigned_broker_name', 'assigned_brokers', 'notes', 'created_at', 'updated_at',
+  'analysis_status', 'analysis_result', 'analysis_error', 'analyzed_at', 'completed_by_id', 'completed_by_name',
+  'completed_at', 'kanban_column_id', 'stage_entered_at', 'applicant_type', 'applicant_title', 'applicant_first_name',
+  'applicant_last_name', 'applicant_middle_name', 'applicant_dob', 'applicant_gender', 'applicant_marital_status',
+  'applicant_address', 'applicant_suburb', 'applicant_state', 'applicant_postcode', 'business_abn', 'business_name',
+  'business_registration_date', 'business_industry_id', 'business_monthly_sales', 'loan_purpose_id',
+  'loan_term_requested', 'lend_extra_data', 'applicant_email', 'applicant_mobile', 'preferred_contact_method',
+  'id_expiry_date', 'applicant_residency_status', 'applicant_visa_number', 'applicant_visa_category',
+  'residential_status', 'time_at_address', 'applicant_num_dependants', 'has_partner', 'partner_working',
+  'employment_category', 'employer_name', 'employer_industry', 'job_title', 'income_frequency', 'gross_income',
+  'trading_name', 'business_organization_id', 'contact_id', 'business_structure', 'gst_registered', 'num_directors',
+  'time_trading', 'previously_declined', 'change_of_circumstances', 'signature_name', 'emergency_contact_name',
+  'emergency_contact_relationship', 'emergency_contact_phone', 'lend_product_type_id', 'lend_owner_type',
+  'lend_send_type', 'lend_who_to_contact', 'lend_ref', 'client_engagement_model', 'cloned_from_id', 'referrer',
+  'referrer_id', 'referred_by_contact_id', 'referred_by', 'journey', 'deleted_at', 'is_locked', 'client_sections',
+  'client_account_pending', 'client_invite_sent_at', 'invite_url', 'additional_applicants', 'corporate_guarantors',
+  'parties_ready', 'pending_business_link', 'business_link_declined', 'needs_reconciliation', 'reconciliation_note',
+  'hidden_from_client', 'approval_lender_name', 'approval_lender_id', 'sale_type', 'approval_conditions',
+  'settled_at', 'direct_debit_request', 'settlement_declarations', 'tenant_id', 'business_details',
+  'client_invite_token', 'client_invite_email',
+]);
+
+/** The lend_extra_data keys the layout prints in its own sections. */
+const EXTRA_PRINTED = new Set(['loan_type_details', 'identification', 'employments', 'incomes', 'expenses', 'assets', 'liabilities', 'other_directors']);
+const EXPENSE_LABEL: Record<string, string> = {
+  monthly_living: 'Living expenses', rent_mortgage: 'Rent / mortgage', child_support: 'Child support', other_commitments: 'Other commitments',
+};
 
 export default function ApplicationPrint({
   application,
@@ -179,8 +256,12 @@ export default function ApplicationPrint({
   const categoryLabel = subType ? LOAN_CATEGORIES.find((c) => c.value === categoryForSubType(subType))?.label : null;
   const loanLabel = subTypeLabel || LOAN_TYPE_LABELS[application.loan_type] || humanise(application.loan_type);
 
-  const idEntry = Array.isArray(extra.identification) ? extra.identification[0] : null;
-  const emp = Array.isArray(extra.employments) ? extra.employments[0] : null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const ids: Record<string, any>[] = Array.isArray(extra.identification) ? extra.identification.filter(Boolean) : [];
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const employments: Record<string, any>[] = Array.isArray(extra.employments) ? extra.employments.filter(Boolean) : [];
+  const idEntry = ids[0] ?? null;
+  const emp = employments[0] ?? null;
   const incomes: { income_type?: string; amount?: number; frequency?: string }[] =
     Array.isArray(extra.incomes) ? extra.incomes.filter((i: { amount?: number }) => (i.amount ?? 0) > 0) : [];
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -208,19 +289,36 @@ export default function ApplicationPrint({
   // The detail groups other than the sub-type picker, with blanks removed.
   const detailGroups = Object.entries(loanDetails)
     .filter(([key, val]) => val && typeof val === 'object' && !['consumer_loan_type', 'commercial_loan_type'].includes(key))
-    .map(([key, val]) => [key, Object.entries(val)
-      .filter(([, v]) => v !== null && v !== undefined && v !== '' && v !== 0 && v !== false && typeof v !== 'object')
-      // The VIN / serial choice is implied by which of the two is printed.
-      .filter(([k]) => k !== 'identifier_type')
-      .map(([k, v]): [string, unknown] => [IDENTIFIER_KEY_LABEL[k] ?? k, v])] as const)
-    .filter(([, entries]) => entries.length > 0);
+    .map(([key, val]) => [key, flatten('', key, Object.fromEntries(
+      // A zero is an unanswered number on these forms.
+      Object.entries(val as Record<string, unknown>).filter(([, v]) => v !== 0),
+    ), [])] as const)
+    .filter(([, fields]) => fields.length > 0);
 
+  // Every expense line, the four standard ones first.
   const expenseFields: Field[] = [
-    ['Living expenses', expenses.monthly_living > 0 && `${money(expenses.monthly_living)} / month`],
-    ['Rent / mortgage', expenses.rent_mortgage > 0 && `${money(expenses.rent_mortgage)} / month`],
-    ['Child support', expenses.child_support > 0 && `${money(expenses.child_support)} / month`],
-    ['Other commitments', expenses.other_commitments > 0 && `${money(expenses.other_commitments)} / month`],
-  ];
+    ...Object.keys(EXPENSE_LABEL),
+    ...Object.keys(expenses).filter((k) => !(k in EXPENSE_LABEL)),
+  ].map((k): Field => [EXPENSE_LABEL[k] ?? humanise(k), Number(expenses[k]) > 0 && `${money(expenses[k])} / month`]);
+
+  // Asset / liability keys beyond the table's own columns go in its detail.
+  const restOf = (row: Record<string, unknown>, used: string[]) => flatten('', '', Object.fromEntries(
+    Object.entries(row).filter(([k]) => !used.includes(k)),
+  ), []).map(([k, v]) => `${k}: ${v}`);
+
+  // Whatever else is answered on the file, so the export is always complete.
+  const appRecord = application as unknown as Record<string, unknown>;
+  const otherFields: Field[] = [];
+  for (const [k, v] of Object.entries(appRecord)) {
+    // Never a token or secret, whatever the API one day adds.
+    if (PRINTED_OR_INTERNAL.has(k) || /token|secret|password/i.test(k) || (v !== null && typeof v === 'object')) continue;
+    flatten(humanise(k), k, v, otherFields);
+  }
+  for (const [k, v] of Object.entries(extra)) {
+    if (!EXTRA_PRINTED.has(k)) flatten(humanise(k), k, v, otherFields);
+  }
+  const settlementFields = flatten('', '', parseJson(application.settlement_declarations), []);
+  const directDebitFields = flatten('', '', parseJson(application.direct_debit_request), []);
 
   const summary: [string, string][] = [
     ['Amount', money(application.amount)],
@@ -261,6 +359,16 @@ export default function ApplicationPrint({
             ['Introduced by', application.referred_by?.name],
             ['Approving lender', application.approval_lender_name],
             ['Term requested', application.loan_term_requested ? `${application.loan_term_requested} months` : null],
+            ['Applicant type', company ? 'Business / entity' : 'Individual'],
+            ['Engagement', application.client_engagement_model && humanise(application.client_engagement_model)],
+            ['Sale type', application.sale_type && humanise(application.sale_type)],
+            ['Completed', application.completed_at && `${formatDate(application.completed_at)}${application.completed_by_name ? ` by ${application.completed_by_name}` : ''}`],
+            ['Settled', application.settled_at && formatDate(application.settled_at)],
+            ['Last updated', application.updated_at && formatDate(application.updated_at)],
+            ['Lend ref', application.lend_ref],
+            ['Lend owner type', application.lend_owner_type],
+            ['Lend send type', application.lend_send_type],
+            ['Lend contact', application.lend_who_to_contact],
             ['Cloned from', application.cloned_from_id && `APP-${application.cloned_from_id.replace(/-/g, '').slice(-6).toUpperCase()}`],
         ]} />
 
@@ -289,9 +397,15 @@ export default function ApplicationPrint({
               ['Preferred contact', application.preferred_contact_method],
               ['Residency', application.applicant_residency_status],
               ['Visa', [application.applicant_visa_category, application.applicant_visa_number].filter(Boolean).join(' · ')],
-              ['ID', [idEntry?.type, idEntry?.number].filter(Boolean).join(' · ')],
-              ['ID issued by', idEntry?.state || idEntry?.country],
-              ['ID expiry', (idEntry?.expiry_date || application.id_expiry_date) && formatDate(idEntry?.expiry_date || application.id_expiry_date)],
+              ...ids.flatMap((entry, i): Field[] => {
+                const n = ids.length > 1 ? ` ${i + 1}` : '';
+                return [
+                  [`ID${n}`, [entry.type && humanise(String(entry.type)), entry.number].filter(Boolean).join(' · ')],
+                  [`ID${n} issued by`, entry.state || entry.country],
+                  [`ID${n} expiry`, entry.expiry_date && formatDate(entry.expiry_date)],
+                ];
+              }),
+              ['ID expiry', !idEntry?.expiry_date && application.id_expiry_date ? formatDate(application.id_expiry_date) : null],
               ['Address', address(application.applicant_address, application.applicant_suburb, application.applicant_state, application.applicant_postcode)],
               ['Living situation', application.residential_status],
               ['Time at address', application.time_at_address],
@@ -334,12 +448,23 @@ export default function ApplicationPrint({
               ['Employer contact', emp?.contact_details],
         ]} />
 
+        {employments.length > 1 && (
+          <Section title="Employment history">
+            {employments.slice(1).map((e, i) => (
+              <div key={i}>
+                <Sub>{e.employer_name || `Previous employment ${i + 1}`}</Sub>
+                <Fields fields={flatten('', '', e, [])} />
+              </div>
+            ))}
+          </Section>
+        )}
+
         {detailGroups.length > 0 && (
           <Section title="Loan details">
             {detailGroups.map(([group, entries]) => (
               <div key={group}>
                 <Sub>{humanise(group)}</Sub>
-                <Fields fields={entries.map(([k, v]) => [humanise(k), formatAnswer(k, v)])} />
+                <Fields fields={entries} />
               </div>
             ))}
           </Section>
@@ -369,13 +494,14 @@ export default function ApplicationPrint({
               rows={[
                 ...realEstate.map((a, i) => [
                   a.property_type ? humanise(String(a.property_type)) : `Property ${i + 1}`,
-                  [a.address, a.ownership_type && `Ownership: ${a.ownership_type}`, a.is_financed === 'yes' && a.lender && `Lender: ${a.lender}`].filter(Boolean).join(' · '),
+                  [a.address, a.ownership_type && `Ownership: ${a.ownership_type}`, a.is_financed === 'yes' && a.lender && `Lender: ${a.lender}`,
+                    ...restOf(a, ['property_type', 'address', 'ownership_type', 'is_financed', 'lender', 'estimated_value', 'amount_owing'])].filter(Boolean).join(' · '),
                   money(a.estimated_value),
                   a.is_financed === 'yes' ? money(a.amount_owing) : '',
                 ]),
                 ...otherAssets.map((a, i) => [
                   a.asset_type ? humanise(String(a.asset_type)) : `Asset ${i + 1}`,
-                  a.description || '',
+                  [a.description, ...restOf(a, ['asset_type', 'description', 'value'])].filter(Boolean).join(' · '),
                   money(a.value),
                   '',
                 ]),
@@ -387,11 +513,11 @@ export default function ApplicationPrint({
         {liabilities.length > 0 && (
           <Section title="Liabilities">
             <Table
-              head={['Liability', 'Lender', 'Balance', 'Limit', 'Monthly']}
-              widths={['26%', '26%', '16%', '16%', '16%']}
+              head={['Liability', 'Lender / detail', 'Balance', 'Limit', 'Monthly']}
+              widths={['22%', '30%', '16%', '16%', '16%']}
               rows={liabilities.map((l, i) => [
                 l.liability_type ? humanise(String(l.liability_type)) : `Liability ${i + 1}`,
-                l.lender || '',
+                [l.lender, ...restOf(l, ['liability_type', 'lender', 'balance', 'limit', 'monthly_repayment'])].filter(Boolean).join(' · '),
                 money(l.balance),
                 money(l.limit),
                 money(l.monthly_repayment),
@@ -421,6 +547,10 @@ export default function ApplicationPrint({
             ))}
           </Section>
         )}
+
+        <FieldSection title="Settlement declarations" fields={settlementFields} />
+        <FieldSection title="Direct debit request" fields={directDebitFields} />
+        <FieldSection title="Other details" fields={otherFields} />
 
         {application.notes && (
           <Section title="Notes">
