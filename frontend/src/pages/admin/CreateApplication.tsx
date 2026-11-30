@@ -1,13 +1,7 @@
-import AddLead from '../referrer/AddLead';
+import NewApplication from './NewApplication';
 
+/* Staff "New application": the short form — the loan, who's applying, the
+   referrer and what to send. Referrers still add leads through AddLead. */
 export default function CreateApplication() {
-  return (
-    <AddLead
-      basePath="/admin/applications"
-      title="New Application"
-      submitLabel="Create Application"
-      skipEngagement
-      showFullDetails
-    />
-  );
+  return <NewApplication />;
 }

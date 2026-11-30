@@ -14,6 +14,8 @@ import ReferrerHistory from '../../components/ReferrerHistory';
 import { ClawbackHistory } from '../../components/ClawbacksPanel';
 import AbnHistory from '../../components/AbnHistory';
 import EntityNotes from '../../components/EntityNotes';
+import { AccountantPanel, AddressHistoryPanel } from '../../components/EntityProfile';
+import { PanelLink, ProfilePanel, StatusChip } from '../../components/profile/ProfileUi';
 import { durationSince, formatDate, getErrorMessage } from '../../lib/utils';
 import { ENTITY_TYPES, ENTITY_TYPE_CONFIG, LOAN_TYPE_LABELS, TRUST_TYPES, hasAcn } from '../../lib/constants';
 import { applicantName } from '../../lib/applicantName';
@@ -28,7 +30,6 @@ interface EditForm {
   abn: string;
   acn: string;
   industry: string;
-  address: string;
 }
 
 function EditCompanyModal({ company, onClose, onSaved }: {
@@ -46,7 +47,6 @@ function EditCompanyModal({ company, onClose, onSaved }: {
     abn: company.abn ?? '',
     acn: company.acn ?? '',
     industry: company.industry ?? '',
-    address: company.address ?? '',
   });
   const nameRef = useRef<HTMLInputElement>(null);
   const abr = useAbrLookup(form.abn);
@@ -88,7 +88,6 @@ function EditCompanyModal({ company, onClose, onSaved }: {
         abn: form.abn.trim() || null,
         acn: showAcn ? form.acn.trim() || null : null,
         industry: form.industry.trim() || null,
-        address: form.address.trim() || null,
         ...(noAbnConfirmed && { no_abn_confirmed: true }),
       });
       toast('Entity updated', 'success');
@@ -201,10 +200,7 @@ function EditCompanyModal({ company, onClose, onSaved }: {
               onApply={(r) => setForm(f => ({ ...f, name: r.name, abn: r.abn, acn: r.acn || f.acn }))}
             />
           )}
-          <div>
-            <label className="block text-sm font-medium text-foreground mb-1">Address</label>
-            <Input {...field('address')} />
-          </div>
+          <p className="text-[12px] text-muted-foreground">The business address and its history are edited from the Business address panel.</p>
           <div className="flex gap-3 justify-end pt-2">
             <Button type="button" variant="secondary" size="md" onClick={onClose} disabled={saving}>Cancel</Button>
             <Button type="submit" variant="primary" size="md" loading={saving} disabled={!!abnError || !!acnError}>Save Changes</Button>
@@ -425,6 +421,8 @@ export default function CompanyDetail() {
   const [unlinkingId, setUnlinkingId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [refreshingAbr, setRefreshingAbr] = useState(false);
+  const patchCompany = (patch: Partial<OrganizationDetail>) =>
+    setCompany(prev => prev ? { ...prev, ...patch } : prev);
 
   useEffect(() => {
     if (!id) return;
@@ -539,107 +537,141 @@ export default function CompanyDetail() {
         }
       />
 
-      <div className="grid gap-6 md:grid-cols-2">
-        <Card>
-          <h3 className="text-lg font-semibold mb-4">{isTrust ? 'Trust' : 'Entity'} Information</h3>
-          <dl className="space-y-3 text-sm">
-            <div className="flex justify-between"><dt className="text-muted-foreground">Name</dt><dd className="font-medium">{company.name}</dd></div>
-            <div className="flex justify-between">
-              <dt className="text-muted-foreground">Entity type</dt>
-              <dd className="text-right">
-                {company.entity_type
-                  ? <Badge type="custom" value={ENTITY_TYPE_CONFIG[company.entity_type].label} className={ENTITY_TYPE_CONFIG[company.entity_type].className} />
-                  : company.abr_entity_type_name || '—'}
-                {company.entity_type && company.abr_entity_type_name && (
-                  <div className="text-[12px] text-muted-foreground">{company.abr_entity_type_name}</div>
-                )}
-              </dd>
-            </div>
-            {isTrust && (
-              <div className="flex justify-between">
-                <dt className="text-muted-foreground">Trust type</dt>
-                <dd>{TRUST_TYPES.find(t => t.value === company.trust_type)?.label || '—'}</dd>
-              </div>
-            )}
-            <div className="flex justify-between">
-              <dt className="text-muted-foreground">ABN</dt>
-              <dd className="text-right">
-                {company.abn || '—'}
-                {company.abn && company.abn_status && (
-                  <span className={`ml-2 text-[12px] font-medium ${abnActive ? 'text-success' : 'text-destructive'}`}>{company.abn_status}</span>
-                )}
-                {!company.abn && isTrust && company.no_abn_confirmed && (
-                  <div className="text-[12px] text-muted-foreground">
-                    No ABN — confirmed with the accountant{company.no_abn_confirmed_at ? ` on ${formatDate(company.no_abn_confirmed_at)}` : ''}
+      {/* Entity profile — what a lender asks for first: the register details,
+          where the business has been, its accountant and its people. */}
+      <Card padding="none" className="overflow-hidden">
+        <div className="grid md:grid-cols-2 divide-y md:divide-y-0 divide-border">
+          <div className="divide-y divide-border md:border-r md:border-border">
+            <ProfilePanel
+              title="ABN details"
+              status={company.abn && company.abn_status
+                ? <StatusChip tone={abnActive ? 'ok' : 'warn'}>{company.abn_status}</StatusChip>
+                : null}
+            >
+              <dl className="space-y-3 text-sm">
+                <div className="flex justify-between"><dt className="text-muted-foreground">Name</dt><dd className="font-medium">{company.name}</dd></div>
+                <div className="flex justify-between">
+                  <dt className="text-muted-foreground">Entity type</dt>
+                  <dd className="text-right">
+                    {company.entity_type
+                      ? <Badge type="custom" value={ENTITY_TYPE_CONFIG[company.entity_type].label} className={ENTITY_TYPE_CONFIG[company.entity_type].className} />
+                      : company.abr_entity_type_name || '—'}
+                    {company.entity_type && company.abr_entity_type_name && (
+                      <div className="text-[12px] text-muted-foreground">{company.abr_entity_type_name}</div>
+                    )}
+                  </dd>
+                </div>
+                {isTrust && (
+                  <div className="flex justify-between">
+                    <dt className="text-muted-foreground">Trust type</dt>
+                    <dd>{TRUST_TYPES.find(t => t.value === company.trust_type)?.label || '—'}</dd>
                   </div>
                 )}
-              </dd>
-            </div>
-            {(company.acn || hasAcn(company.entity_type)) && (
-              <div className="flex justify-between">
-                <dt className="text-muted-foreground">{isTrust ? 'Trustee ACN' : 'ACN'}</dt>
-                <dd className="text-right tabular-nums">{company.acn ? formatAcn(company.acn) : '—'}</dd>
-              </div>
-            )}
-            <div className="flex justify-between gap-4">
-              <dt className="text-muted-foreground">Time trading</dt>
-              <dd className="text-right">
-                {abnAge || biz?.time_trading || '—'}
-                {abnAge && company.abn_active_from && (
-                  <div className="text-[12px] text-muted-foreground tabular-nums">ABN active since {formatDate(company.abn_active_from)}</div>
+                <div className="flex justify-between">
+                  <dt className="text-muted-foreground">ABN</dt>
+                  <dd className="text-right">
+                    {company.abn || '—'}
+                    {!company.abn && isTrust && company.no_abn_confirmed && (
+                      <div className="text-[12px] text-muted-foreground">
+                        No ABN — confirmed with the accountant{company.no_abn_confirmed_at ? ` on ${formatDate(company.no_abn_confirmed_at)}` : ''}
+                      </div>
+                    )}
+                  </dd>
+                </div>
+                {(company.acn || hasAcn(company.entity_type)) && (
+                  <div className="flex justify-between">
+                    <dt className="text-muted-foreground">{isTrust ? 'Trustee ACN' : 'ACN'}</dt>
+                    <dd className="text-right tabular-nums">{company.acn ? formatAcn(company.acn) : '—'}</dd>
+                  </div>
                 )}
-                {abnAge && biz?.time_trading && (
-                  <div className="text-[12px] text-muted-foreground">Client stated: {biz.time_trading}</div>
+                <div className="flex justify-between gap-4">
+                  <dt className="text-muted-foreground">Time trading</dt>
+                  <dd className="text-right">
+                    {abnAge || biz?.time_trading || '—'}
+                    {abnAge && company.abn_active_from && (
+                      <div className="text-[12px] text-muted-foreground tabular-nums">ABN active since {formatDate(company.abn_active_from)}</div>
+                    )}
+                    {abnAge && biz?.time_trading && (
+                      <div className="text-[12px] text-muted-foreground">Client stated: {biz.time_trading}</div>
+                    )}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-4"><dt className="text-muted-foreground">GST</dt><dd className="text-right">{gstText}</dd></div>
+                {tradingNames.length > 0 && (
+                  <div className="flex justify-between gap-4"><dt className="text-muted-foreground">Trading as</dt><dd className="text-right">{tradingNames.join(', ')}</dd></div>
                 )}
-              </dd>
-            </div>
-            <div className="flex justify-between gap-4"><dt className="text-muted-foreground">GST</dt><dd className="text-right">{gstText}</dd></div>
-            {tradingNames.length > 0 && (
-              <div className="flex justify-between gap-4"><dt className="text-muted-foreground">Trading as</dt><dd className="text-right">{tradingNames.join(', ')}</dd></div>
-            )}
-            {biz?.business_structure && (
-              <div className="flex justify-between gap-4"><dt className="text-muted-foreground">Business structure</dt><dd className="text-right">{biz.business_structure} <span className="text-[12px] text-muted-foreground">(per application)</span></dd></div>
-            )}
-            <div className="flex justify-between"><dt className="text-muted-foreground">Industry</dt><dd>{company.industry || '—'}</dd></div>
-            <div className="flex justify-between gap-4">
-              <dt className="text-muted-foreground">Address</dt>
-              <dd className="text-right">
-                {company.address || (abrLocation ? `${abrLocation} (registered location)` : '—')}
-                {company.address && abrLocation && (
-                  <div className="text-[12px] text-muted-foreground">Registered in {abrLocation}</div>
+                {biz?.business_structure && (
+                  <div className="flex justify-between gap-4"><dt className="text-muted-foreground">Business structure</dt><dd className="text-right">{biz.business_structure} <span className="text-[12px] text-muted-foreground">(per application)</span></dd></div>
                 )}
-              </dd>
-            </div>
-          </dl>
-          {company.abn && (
-            <div className="mt-4 pt-3 border-t border-border flex items-center justify-between gap-3 text-[12px] text-muted-foreground">
-              <span>
-                {company.abr_checked_at
-                  ? `ABN Lookup checked ${formatDate(company.abr_checked_at)}${company.abn_status ? '' : ' · not found on the register'}`
-                  : 'Not yet checked against ABN Lookup'}
-              </span>
-              <button
-                type="button"
-                onClick={handleAbrRefresh}
-                disabled={refreshingAbr}
-                className="font-medium text-primary hover:underline disabled:opacity-50"
-              >
-                {refreshingAbr ? 'Refreshing…' : 'Refresh from ABR'}
-              </button>
-            </div>
-          )}
-        </Card>
-
-        <Card>
-          <h3 className="text-lg font-semibold mb-4">Activity</h3>
-          <dl className="space-y-3 text-sm">
-            <div className="flex justify-between"><dt className="text-muted-foreground">Contacts</dt><dd>{company.contact_count}</dd></div>
-            <div className="flex justify-between"><dt className="text-muted-foreground">Applications</dt><dd>{company.application_count}</dd></div>
-            <div className="flex justify-between"><dt className="text-muted-foreground">Created</dt><dd>{formatDate(company.created_at)}</dd></div>
-            <div className="flex justify-between"><dt className="text-muted-foreground">Last updated</dt><dd>{formatDate(company.updated_at)}</dd></div>
-          </dl>
-        </Card>
-      </div>
+                <div className="flex justify-between"><dt className="text-muted-foreground">Industry</dt><dd>{company.industry || '—'}</dd></div>
+                {abrLocation && (
+                  <div className="flex justify-between gap-4"><dt className="text-muted-foreground">Registered location</dt><dd className="text-right">{abrLocation}</dd></div>
+                )}
+              </dl>
+              {company.abn && (
+                <div className="mt-4 pt-3 border-t border-border flex items-center justify-between gap-3 text-[12px] text-muted-foreground">
+                  <span>
+                    {company.abr_checked_at
+                      ? `ABN Lookup checked ${formatDate(company.abr_checked_at)}${company.abn_status ? '' : ' · not found on the register'}`
+                      : 'Not yet checked against ABN Lookup'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleAbrRefresh}
+                    disabled={refreshingAbr}
+                    className="font-medium text-primary hover:underline disabled:opacity-50"
+                  >
+                    {refreshingAbr ? 'Refreshing…' : 'Refresh from ABR'}
+                  </button>
+                </div>
+              )}
+            </ProfilePanel>
+            <AccountantPanel company={company} onSaved={patchCompany} />
+          </div>
+          <div className="divide-y divide-border">
+            <AddressHistoryPanel company={company} onSaved={patchCompany} />
+            <ProfilePanel
+              title="Contacts"
+              status={<span className="text-[12px] text-muted-foreground tabular-nums">{company.contacts.length}</span>}
+              action={<PanelLink onClick={() => setLinkingContact(true)}>+ Add person</PanelLink>}
+            >
+              {company.contacts.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  Nobody added yet. Add the directors, guarantors and signatories — they go onto this entity&rsquo;s live applications automatically.
+                </p>
+              ) : (
+                <ul className="divide-y divide-border/60 -my-2">
+                  {company.contacts.map(c => (
+                    <li key={c.id} className="group py-2.5 flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Link to={`/admin/contacts/${c.id}`} className="text-sm font-medium hover:underline">{c.first_name} {c.last_name}</Link>
+                          {splitRoles(c.role).map((r) => (
+                            <Badge key={r} type="custom" value={r} className={signs(r) ? 'bg-primary/10 text-primary' : 'bg-chart-2/10 text-chart-2'} />
+                          ))}
+                          {!splitRoles(c.role).length && <span className="text-[12px] text-muted-foreground">No role</span>}
+                        </div>
+                        <div className="mt-0.5 text-[12px] text-muted-foreground break-all">
+                          {[c.email, c.phone].filter(Boolean).join(' · ') || 'No email or phone'}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 gap-1">
+                        <Button variant="ghost" size="sm" onClick={() => setEditingPerson(c)}>Roles</Button>
+                        <Button variant="ghost" size="sm" loading={unlinkingId === c.id} onClick={() => handleUnlink(c.id)}>Remove</Button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </ProfilePanel>
+          </div>
+        </div>
+        <div className="border-t border-border bg-secondary/30 px-5 py-2.5 flex flex-wrap gap-x-5 gap-y-1 text-[12px] text-muted-foreground">
+          <span>{company.application_count} application{company.application_count === 1 ? '' : 's'}</span>
+          <span>Created {formatDate(company.created_at)}</span>
+          <span>Last updated {formatDate(company.updated_at)}</span>
+        </div>
+      </Card>
 
       <EntityNotes organizationId={company.id} onLoanNotes={() => setShowNotesHistory(true)} />
 
@@ -652,61 +684,6 @@ export default function CompanyDetail() {
           onChange={(trust_parties) => setCompany(prev => prev ? { ...prev, trust_parties } : prev)}
         />
       )}
-
-      {/* Linked contacts */}
-      <Card>
-        <div className="flex items-center justify-between mb-4">
-          <h3 className="text-lg font-semibold">
-            People
-            <span className="ml-2 text-sm font-normal text-muted-foreground">({company.contacts.length})</span>
-          </h3>
-          <Button variant="primary" size="sm" onClick={() => setLinkingContact(true)}>+ Add person</Button>
-        </div>
-        <p className="text-[12px] text-muted-foreground -mt-2 mb-3">
-          Directors, guarantors and signatories added here go onto this entity&rsquo;s live applications automatically.
-        </p>
-        {company.contacts.length === 0 ? (
-          <p className="text-sm text-muted-foreground py-2">Nobody added yet. Add the directors, guarantors and signatories above.</p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-border text-left text-muted-foreground">
-                  <th className="pb-3 font-medium">Name</th>
-                  <th className="pb-3 font-medium">Email</th>
-                  <th className="pb-3 font-medium">Phone</th>
-                  <th className="pb-3 font-medium">Roles</th>
-                  <th className="pb-3 font-medium"></th>
-                </tr>
-              </thead>
-              <tbody>
-                {company.contacts.map(c => (
-                  <tr key={c.id} className="border-b border-border/50 hover:bg-secondary/30 transition-colors">
-                    <td className="py-3 font-medium">
-                      <Link to={`/admin/contacts/${c.id}`} className="hover:underline">{c.first_name} {c.last_name}</Link>
-                    </td>
-                    <td className="py-3 text-muted-foreground">{c.email || '—'}</td>
-                    <td className="py-3 text-muted-foreground">{c.phone || '—'}</td>
-                    <td className="py-3">
-                      {splitRoles(c.role).length ? (
-                        <div className="flex flex-wrap gap-1">
-                          {splitRoles(c.role).map((r) => (
-                            <Badge key={r} type="custom" value={r} className={signs(r) ? 'bg-primary/10 text-primary' : 'bg-chart-2/10 text-chart-2'} />
-                          ))}
-                        </div>
-                      ) : <span className="text-muted-foreground">No role</span>}
-                    </td>
-                    <td className="py-3 whitespace-nowrap text-right">
-                      <Button variant="ghost" size="sm" onClick={() => setEditingPerson(c)}>Roles</Button>
-                      <Button variant="ghost" size="sm" loading={unlinkingId === c.id} onClick={() => handleUnlink(c.id)}>Remove</Button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Card>
 
       {/* Linked applications */}
       <Card>

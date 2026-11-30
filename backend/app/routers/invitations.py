@@ -199,13 +199,13 @@ def invite_to_complete_application(
         client.email_verification_token_expires_at = datetime.now(timezone.utc) + timedelta(hours=48)
         application.client_invite_sent_at = datetime.now(timezone.utc)
         db.commit()
-        redirect_target = quote(f"/applications/new?completeId={application.id}", safe="")
+        redirect_target = quote(f"/applications/{application.id}/complete", safe="")
         invite_url = f"{FRONTEND_URL}/setup-account?token={token}&redirect={redirect_target}"
         send_setup_account_email(client.email, client.full_name, invite_url, current_user.full_name, role="client")
     else:
         application.client_invite_sent_at = datetime.now(timezone.utc)
         db.commit()
-        invite_url = f"{FRONTEND_URL}/applications/new?completeId={application.id}"
+        invite_url = f"{FRONTEND_URL}/applications/{application.id}/complete"
         send_complete_application_email(
             to_email=client.email,
             client_name=client.full_name,
@@ -284,7 +284,7 @@ def start_application_for_client(
     return {
         "detail": f"Draft application created and invite sent to {client.email}",
         "application_id": application.id,
-        "invite_url": f"{FRONTEND_URL}/applications/new?completeId={application.id}",
+        "invite_url": f"{FRONTEND_URL}/applications/{application.id}/complete",
     }
 
 
@@ -387,11 +387,11 @@ def invite_new_client_with_application(
     db.refresh(application)
 
     if is_new_user:
-        redirect_target = quote(f"/applications/new?completeId={application.id}", safe="")
+        redirect_target = quote(f"/applications/{application.id}/complete", safe="")
         invite_url = f"{FRONTEND_URL}/setup-account?token={token}&redirect={redirect_target}"
         send_setup_account_email(email, full_name, invite_url, current_user.full_name, role="client")
     else:
-        invite_url = f"{FRONTEND_URL}/applications/new?completeId={application.id}"
+        invite_url = f"{FRONTEND_URL}/applications/{application.id}/complete"
         send_complete_application_email(
             to_email=email,
             client_name=client.full_name,

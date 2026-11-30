@@ -26,6 +26,7 @@ import { Card, Badge, Button, ConfirmDialog, Breadcrumbs, DatePicker, EntitySear
 import { VinMatchList, type VinMatch } from '../../components/VinMatchWarning';
 import ApplicationStagePill from '../../components/ApplicationStagePill';
 import ApplicationSummaryBar from '../../components/ApplicationSummaryBar';
+import ApplicationParties from '../../components/application/ApplicationParties';
 import TaxInvoicePanel from '../../components/TaxInvoicePanel';
 import DirectDebitPanel from '../../components/DirectDebitPanel';
 import SettlementDeclarationsPanel from '../../components/SettlementDeclarationsPanel';
@@ -41,7 +42,7 @@ import DeclineReasonsModal from '../../components/notes/DeclineReasonsModal';
 import NotesHistoryModal from '../../components/notes/NotesHistoryModal';
 import { NOTE_TABS, notesForCategory } from '../../lib/notesHistory';
 import { getErrorMessage, formatDate, formatDateTime, getInitials } from '../../lib/utils';
-import { APPLICATION_SECTIONS, DOC_TYPE_LABELS, LOAN_CATEGORIES, LOAN_TYPE_LABELS, OCR_STATUS_BADGE, QUOTE_SHEET_STATUS_BADGE, RECOMMENDED_DOC_TYPES, STATUS_LABEL, VALID_TRANSITIONS, applicationLoanCategory, clearsApproval, categoryForSubType, findLoanSubType, loanTypeOptions } from '../../lib/constants';
+import { APPLICATION_SECTIONS, parseSectionKeys, DOC_TYPE_LABELS, LOAN_CATEGORIES, LOAN_TYPE_LABELS, OCR_STATUS_BADGE, QUOTE_SHEET_STATUS_BADGE, RECOMMENDED_DOC_TYPES, STATUS_LABEL, VALID_TRANSITIONS, applicationLoanCategory, clearsApproval, categoryForSubType, findLoanSubType, loanTypeOptions } from '../../lib/constants';
 import { applicantDisplayName, applicantName, isCompanyApplicant } from '../../lib/applicantName';
 import { assetIdentifierRows } from '../../lib/vin';
 import { useEntitySearch } from '../../hooks/useEntitySearch';
@@ -50,7 +51,7 @@ import { useConfirm } from '../../hooks/useConfirm';
 import { downloadElementPdf, downloadQuoteSheetPdf } from '../../lib/pdfExport';
 import ApplicationPrint from '../../components/print/ApplicationPrint';
 import { migrateQuoteParams, optionTermMonths, termLabel } from '../../lib/quoteTerms';
-import type { ActivityLog, ApplicationNote, BrokerGroup, DeclineReason, ClientAlert, ClientMessage, Contact, DocType, Document, DocumentRequest, EntitySearchResult, Lender, LenderSubmission, LenderSubmissionStatus, LoanApplication, LoanType, QuoteSheet, ReferredBy, ReferrerChange, ReferrerInfo, User } from '../../types';
+import type { ActivityLog, ApplicationNote, BrokerGroup, DeclineReason, ClientAlert, ClientMessage, Contact, DocType, Document, DocumentRequest, EntitySearchResult, Lender, LenderSubmission, LenderSubmissionStatus, LoanApplication, LoanType, QuoteSheet, ReferredBy, ReferrerChange, ReferrerInfo, User, PrintProfiles } from '../../types';
 import { ACTION_ICON_CONFIG, ACTION_LABELS } from '../../lib/constants';
 import { describeActivity } from '../../lib/activityLog';
 import { RESIDENCY_STATUSES, VISA_CATEGORIES, isVisaHolder } from '../../lib/residency';
@@ -245,6 +246,7 @@ export default function ReviewApplication() {
   const [downloadingAll, setDownloadingAll] = useState(false);
   const [downloadingAppPdf, setDownloadingAppPdf] = useState(false);
   const [pdfRenderApp, setPdfRenderApp] = useState(false);
+  const [printProfiles, setPrintProfiles] = useState<PrintProfiles | null>(null);
 
   // Document requests state
   const [docRequests, setDocRequests] = useState<DocumentRequest[]>([]);
@@ -911,6 +913,15 @@ export default function ReviewApplication() {
   const handleDownloadAppPdf = async () => {
     if (!application) return;
     setDownloadingAppPdf(true);
+    // Each person's profile (signed copy, else current) and the entity's —
+    // where the personal and financial details live now.
+    try {
+      const { data } = await api.get<PrintProfiles>(`/applications/${application.id}/print-profiles`);
+      setPrintProfiles(data);
+    } catch {
+      setPrintProfiles(null);
+      toast('Couldn’t load the profiles — the PDF will have the application’s own details only', 'error');
+    }
     setPdfRenderApp(true);
     await new Promise(r => setTimeout(r, 150));
     try {
@@ -1144,21 +1155,12 @@ export default function ReviewApplication() {
     }
   };
 
-  const parseClientSections = (raw?: string | null): string[] | null => {
-    if (!raw) return null;
-    try {
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed.filter((s): s is string => typeof s === 'string') : null;
-    } catch {
-      return null;
-    }
-  };
-
   const openSectionsModal = () => {
     if (!application) return;
-    const current = parseClientSections(application.client_sections);
-    // null (not yet configured) means all sections are visible by default.
-    setSectionDraft(current ?? APPLICATION_SECTIONS.map(s => s.key));
+    const current = parseSectionKeys(application.client_sections);
+    // null (not yet configured) means all sections are visible by default; an
+    // older, finer selection shows as the groups it belongs to.
+    setSectionDraft(current ? APPLICATION_SECTIONS.map(s => s.key).filter(k => current.has(k)) : APPLICATION_SECTIONS.map(s => s.key));
     setShowSections(true);
   };
 
@@ -1678,6 +1680,11 @@ export default function ReviewApplication() {
                     </p>
                   </div>
                 )}
+
+                {/* Who's borrowing (entity or person), who else is on the file,
+                    and each one's profile — the source of truth for personal and
+                    financial details, shared by all their loans. */}
+                <ApplicationParties application={application} />
 
                 {/* Referrals — both kinds in one box: the paid referrer partner
                     and an existing client who passed the deal on. Admin/broker
@@ -2635,191 +2642,8 @@ export default function ReviewApplication() {
                         </div>
                       </div>
 
-                      <div className="border-t border-border pt-5">
-                        <h3 className="text-[13px] font-semibold text-muted-foreground mb-3">Personal</h3>
-                        <div className="grid gap-3 sm:grid-cols-4">
-                          <div>
-                            <dt className="text-[12px] text-muted-foreground">Title</dt>
-                            <dd className="mt-0.5 text-[14px] font-medium text-foreground">{application.applicant_title || '—'}</dd>
-                          </div>
-                          <div>
-                            <dt className="text-[12px] text-muted-foreground">First Name</dt>
-                            <dd className="mt-0.5 text-[14px] font-medium text-foreground">{application.applicant_first_name || '—'}</dd>
-                          </div>
-                          <div>
-                            <dt className="text-[12px] text-muted-foreground">Middle Name</dt>
-                            <dd className="mt-0.5 text-[14px] font-medium text-foreground">{application.applicant_middle_name || '—'}</dd>
-                          </div>
-                          <div>
-                            <dt className="text-[12px] text-muted-foreground">Last Name</dt>
-                            <dd className="mt-0.5 text-[14px] font-medium text-foreground">{application.applicant_last_name || '—'}</dd>
-                          </div>
-                        </div>
-                        <div className="grid gap-3 sm:grid-cols-3 mt-3">
-                          <div>
-                            <dt className="text-[12px] text-muted-foreground">Date of Birth</dt>
-                            <dd className="mt-0.5 text-[14px] font-medium text-foreground">{application.applicant_dob || '—'}</dd>
-                          </div>
-                          <div>
-                            <dt className="text-[12px] text-muted-foreground">Gender</dt>
-                            <dd className="mt-0.5 text-[14px] font-medium text-foreground">{application.applicant_gender || '—'}</dd>
-                          </div>
-                          <div>
-                            <dt className="text-[12px] text-muted-foreground">Marital Status</dt>
-                            <dd className="mt-0.5 text-[14px] font-medium text-foreground">{application.applicant_marital_status || '—'}</dd>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="border-t border-border pt-5">
-                        <h3 className="text-[13px] font-semibold text-muted-foreground mb-3">Address</h3>
-                        <div className="grid gap-3 sm:grid-cols-3">
-                          <div className="sm:col-span-3">
-                            <dt className="text-[12px] text-muted-foreground">Street Address</dt>
-                            <dd className="mt-0.5 text-[14px] font-medium text-foreground">{application.applicant_address || '—'}</dd>
-                          </div>
-                          <div>
-                            <dt className="text-[12px] text-muted-foreground">Suburb</dt>
-                            <dd className="mt-0.5 text-[14px] font-medium text-foreground">{application.applicant_suburb || '—'}</dd>
-                          </div>
-                          <div>
-                            <dt className="text-[12px] text-muted-foreground">State</dt>
-                            <dd className="mt-0.5 text-[14px] font-medium text-foreground">{application.applicant_state || '—'}</dd>
-                          </div>
-                          <div>
-                            <dt className="text-[12px] text-muted-foreground">Postcode</dt>
-                            <dd className="mt-0.5 text-[14px] font-medium text-foreground">{application.applicant_postcode || '—'}</dd>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="border-t border-border pt-5">
-                        <h3 className="text-[13px] font-semibold text-muted-foreground mb-3">Contact</h3>
-                        <div className="grid gap-3 sm:grid-cols-3">
-                          <div>
-                            <dt className="text-[12px] text-muted-foreground">Email</dt>
-                            <dd className="mt-0.5 text-[14px] font-medium text-foreground">{application.applicant_email || '—'}</dd>
-                          </div>
-                          <div>
-                            <dt className="text-[12px] text-muted-foreground">Mobile</dt>
-                            <dd className="mt-0.5 text-[14px] font-medium text-foreground">{application.applicant_mobile || '—'}</dd>
-                          </div>
-                          <div>
-                            <dt className="text-[12px] text-muted-foreground">Preferred Contact</dt>
-                            <dd className="mt-0.5 text-[14px] font-medium text-foreground">{application.preferred_contact_method || '—'}</dd>
-                          </div>
-                        </div>
-                      </div>
-
-                      {(() => {
-                        let idEntry: Record<string, string> | null = null;
-                        try {
-                          const extra = application.lend_extra_data ? JSON.parse(application.lend_extra_data) : {};
-                          idEntry = Array.isArray(extra.identification) ? extra.identification[0] : null;
-                        } catch { /* ignore malformed extra data */ }
-                        return (
-                          <div className="border-t border-border pt-5">
-                            <h3 className="text-[13px] font-semibold text-muted-foreground mb-3">Identification & Residency</h3>
-                            <div className="grid gap-3 sm:grid-cols-2">
-                              <div>
-                                <dt className="text-[12px] text-muted-foreground">ID Type</dt>
-                                <dd className="mt-0.5 text-[14px] font-medium text-foreground">{idEntry?.type || '—'}</dd>
-                              </div>
-                              <div>
-                                <dt className="text-[12px] text-muted-foreground">ID Number</dt>
-                                <dd className="mt-0.5 text-[14px] font-medium text-foreground">{idEntry?.number || '—'}</dd>
-                              </div>
-                              <div>
-                                <dt className="text-[12px] text-muted-foreground">{idEntry?.country ? 'Issuing Country' : 'Issuing State'}</dt>
-                                <dd className="mt-0.5 text-[14px] font-medium text-foreground">{idEntry?.state || idEntry?.country || '—'}</dd>
-                              </div>
-                              <div>
-                                <dt className="text-[12px] text-muted-foreground">ID Expiry Date</dt>
-                                <dd className="mt-0.5 text-[14px] font-medium text-foreground">{idEntry?.expiry_date || application.id_expiry_date || '—'}</dd>
-                              </div>
-                              <div>
-                                <dt className="text-[12px] text-muted-foreground">Residency Status</dt>
-                                <dd className="mt-0.5 text-[14px] font-medium text-foreground">{application.applicant_residency_status || '—'}</dd>
-                              </div>
-                              {application.applicant_visa_number && (
-                                <div>
-                                  <dt className="text-[12px] text-muted-foreground">Visa Number</dt>
-                                  <dd className="mt-0.5 text-[14px] font-medium text-foreground">{application.applicant_visa_number}</dd>
-                                </div>
-                              )}
-                              {application.applicant_visa_category && (
-                                <div>
-                                  <dt className="text-[12px] text-muted-foreground">Visa Category</dt>
-                                  <dd className="mt-0.5 text-[14px] font-medium text-foreground">{application.applicant_visa_category}</dd>
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })()}
-
-                      <div className="border-t border-border pt-5">
-                        <h3 className="text-[13px] font-semibold text-muted-foreground mb-3">Living Situation</h3>
-                        <div className="grid gap-3 sm:grid-cols-3">
-                          <div>
-                            <dt className="text-[12px] text-muted-foreground">Residential Status</dt>
-                            <dd className="mt-0.5 text-[14px] font-medium text-foreground">{application.residential_status || '—'}</dd>
-                          </div>
-                          <div>
-                            <dt className="text-[12px] text-muted-foreground">Time at Address</dt>
-                            <dd className="mt-0.5 text-[14px] font-medium text-foreground">{application.time_at_address || '—'}</dd>
-                          </div>
-                          <div>
-                            <dt className="text-[12px] text-muted-foreground">Dependants</dt>
-                            <dd className="mt-0.5 text-[14px] font-medium text-foreground">{application.applicant_num_dependants ?? '—'}</dd>
-                          </div>
-                          <div>
-                            <dt className="text-[12px] text-muted-foreground">Has Partner</dt>
-                            <dd className="mt-0.5 text-[14px] font-medium text-foreground">
-                              {application.has_partner === null ? '—' : application.has_partner ? 'Yes' : 'No'}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt className="text-[12px] text-muted-foreground">Partner Working</dt>
-                            <dd className="mt-0.5 text-[14px] font-medium text-foreground">
-                              {application.partner_working === null ? '—' : application.partner_working ? 'Yes' : 'No'}
-                            </dd>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="border-t border-border pt-5">
-                        <h3 className="text-[13px] font-semibold text-muted-foreground mb-3">Employment</h3>
-                        <div className="grid gap-3 sm:grid-cols-3">
-                          <div>
-                            <dt className="text-[12px] text-muted-foreground">Employment Category</dt>
-                            <dd className="mt-0.5 text-[14px] font-medium text-foreground">{application.employment_category || '—'}</dd>
-                          </div>
-                          <div>
-                            <dt className="text-[12px] text-muted-foreground">Employer Name</dt>
-                            <dd className="mt-0.5 text-[14px] font-medium text-foreground">{application.employer_name || '—'}</dd>
-                          </div>
-                          <div>
-                            <dt className="text-[12px] text-muted-foreground">Industry</dt>
-                            <dd className="mt-0.5 text-[14px] font-medium text-foreground">{application.employer_industry || '—'}</dd>
-                          </div>
-                          <div>
-                            <dt className="text-[12px] text-muted-foreground">Job Title</dt>
-                            <dd className="mt-0.5 text-[14px] font-medium text-foreground">{application.job_title || '—'}</dd>
-                          </div>
-                          <div>
-                            <dt className="text-[12px] text-muted-foreground">Income Frequency</dt>
-                            <dd className="mt-0.5 text-[14px] font-medium text-foreground">{application.income_frequency || '—'}</dd>
-                          </div>
-                          <div>
-                            <dt className="text-[12px] text-muted-foreground">Gross Income</dt>
-                            <dd className="mt-0.5 text-[14px] font-medium text-foreground">
-                              {application.gross_income != null ? `$${Number(application.gross_income).toLocaleString('en-AU')}` : '—'}
-                            </dd>
-                          </div>
-                        </div>
-                      </div>
-
+                      {/* Personal, address, ID, living situation and employment now live on
+                          each person's profile (Profiles, above) — not repeated here. */}
                       <div className="border-t border-border pt-5">
                         <h3 className="text-[13px] font-semibold text-muted-foreground mb-3">Business</h3>
                         <div className="grid gap-3 sm:grid-cols-3">
@@ -2979,24 +2803,6 @@ export default function ReviewApplication() {
                       </div>
 
                       <div className="border-t border-border pt-5">
-                        <h3 className="text-[13px] font-semibold text-muted-foreground mb-3">Emergency Contact</h3>
-                        <div className="grid gap-3 sm:grid-cols-3">
-                          <div>
-                            <dt className="text-[12px] text-muted-foreground">Name</dt>
-                            <dd className="mt-0.5 text-[14px] font-medium text-foreground">{application.emergency_contact_name || '—'}</dd>
-                          </div>
-                          <div>
-                            <dt className="text-[12px] text-muted-foreground">Relationship</dt>
-                            <dd className="mt-0.5 text-[14px] font-medium text-foreground">{application.emergency_contact_relationship || '—'}</dd>
-                          </div>
-                          <div>
-                            <dt className="text-[12px] text-muted-foreground">Phone</dt>
-                            <dd className="mt-0.5 text-[14px] font-medium text-foreground">{application.emergency_contact_phone || '—'}</dd>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="border-t border-border pt-5">
                         <h3 className="text-[13px] font-semibold text-muted-foreground mb-3">Lend Controls</h3>
                         <div className="grid gap-3 sm:grid-cols-3">
                           <div>
@@ -3025,7 +2831,9 @@ export default function ReviewApplication() {
                   )}
                 </Card>
 
-                {/* Financial Position — always shown, with empty-state placeholders */}
+                {/* The financial position as typed into this application's own
+                    form, from before profiles held it. Kept for reference (and
+                    for "Copy from this application" on each profile). */}
                 {(() => {
                   let extra: Record<string, unknown> = {};
                   try { extra = application.lend_extra_data ? JSON.parse(application.lend_extra_data) : {}; } catch { extra = {}; }
@@ -3036,9 +2844,18 @@ export default function ReviewApplication() {
                   const liabs: Array<Record<string, any>> = Array.isArray(extra.liabilities) ? extra.liabilities as Array<Record<string, any>> : [];
                   const expenses = (extra.expenses as Record<string, number> | undefined) || {};
                   const emptyHint = <p className="text-[13px] text-muted-foreground">Not provided</p>;
+                  const hasAny = !!empEntry || incomes.length > 0 || realEstateAssets.length > 0 || otherAssets.length > 0
+                    || liabs.length > 0 || Object.values(expenses).some((v) => Number(v) > 0);
+                  if (!hasAny) return null;
                   return (
-                    <Card>
-                      <h2 className="text-[15px] font-semibold text-foreground mb-5">Financial Position</h2>
+                    <details className="group">
+                      <summary className="cursor-pointer list-none rounded-2xl border border-dashed border-border px-5 py-3 text-[13px] text-muted-foreground hover:text-foreground">
+                        <span className="font-medium">Financial details as typed on this application&rsquo;s form</span>
+                        <span> — older copy; the profiles above are the record. </span>
+                        <span className="text-primary group-open:hidden">Show</span><span className="text-primary hidden group-open:inline">Hide</span>
+                      </summary>
+                    <Card className="mt-3">
+                      <h2 className="text-[15px] font-semibold text-foreground mb-5">Financial Position (as entered on the form)</h2>
                       <div className="space-y-5">
 
                         {/* Employment Details */}
@@ -3133,6 +2950,7 @@ export default function ReviewApplication() {
                         </div>
                       </div>
                     </Card>
+                    </details>
                   );
                 })()}
 
@@ -4439,7 +4257,7 @@ export default function ReviewApplication() {
       {pdfRenderApp && (
         <div style={{ position: 'fixed', left: '-10000px', top: 0 }}>
           <div id="application-pdf-render">
-            <ApplicationPrint application={application} documents={documents} referrer={referrer} />
+            <ApplicationPrint application={application} documents={documents} referrer={referrer} profiles={printProfiles} />
           </div>
         </div>
       )}
@@ -4460,7 +4278,7 @@ export default function ReviewApplication() {
           <div className="relative w-full max-w-md rounded-2xl bg-background border border-border p-6 shadow-xl">
             <h3 className="text-[17px] font-semibold text-foreground mb-1">Client Sections</h3>
             <p className="text-[13px] text-muted-foreground mb-4">
-              Choose which sections the client can see and complete. Unticked sections are hidden from the client's form.
+              Choose what to ask the client to fill in. They do those first, then check everything else before signing.
             </p>
             <div className="flex items-center justify-between mb-3">
               <button

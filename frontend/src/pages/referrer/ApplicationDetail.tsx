@@ -5,6 +5,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
 import api from '../../api/client';
 import ApplicationSummaryBar from '../../components/ApplicationSummaryBar';
+import { parseSectionKeys } from '../../lib/constants';
 import DirectorsSection from '../../components/DirectorsSection';
 import DocumentPreviewModal from '../../components/DocumentPreviewModal';
 import DocumentUploader from '../../components/DocumentUploader';
@@ -356,17 +357,8 @@ export default function ReferrerApplicationDetail() {
   // Broker-selected sections the client may complete (JSON array of section keys).
   // null/absent = all sections visible. A referrer must not see or edit anything
   // beyond what the broker exposed to the client — mirrors the client view's gating.
-  const enabledSections: Set<string> | null = (() => {
-    if (!application?.client_sections) return null;
-    try {
-      const parsed = JSON.parse(application.client_sections);
-      return Array.isArray(parsed)
-        ? new Set(parsed.filter((s: unknown): s is string => typeof s === 'string'))
-        : null;
-    } catch {
-      return null;
-    }
-  })();
+  // Grouped and older section keys imply each other (lib/constants).
+  const enabledSections: Set<string> | null = parseSectionKeys(application?.client_sections);
   const sectionVisible = (...keys: string[]) =>
     !enabledSections || keys.some((k) => enabledSections.has(k));
 

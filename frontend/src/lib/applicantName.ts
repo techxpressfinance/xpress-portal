@@ -142,3 +142,28 @@ export function applicantCounterpart(app: CounterpartFields): ApplicantCounterpa
   if (!entity || entity === headline) return null;
   return { kind: 'entity', name: entity, extra: 0 };
 }
+
+/** Who is borrowing, in words: an entity (and which kind) or a person. */
+export interface ApplicantKind {
+  kind: 'entity' | 'individual';
+  /** "Company", "Trust", "Sole trader"… for an entity; "Consumer" or "Business purpose" for a person. */
+  detail: string;
+}
+
+const ENTITY_LABELS: Record<string, string> = {
+  company: 'Company', trust: 'Trust', trustee: 'Trustee company', partnership: 'Partnership', sole_trader: 'Sole trader',
+};
+
+export function applicantKind(app: ApplicantNameFields & {
+  business_entity?: { entity_type?: string | null } | null;
+  business_structure?: string | null;
+  business_name?: string | null;
+  business_organization_id?: string | null;
+}): ApplicantKind {
+  if (isCompanyApplicant(app)) {
+    const type = app.business_entity?.entity_type;
+    return { kind: 'entity', detail: (type && ENTITY_LABELS[type]) || app.business_structure || 'Business entity' };
+  }
+  const forBusiness = !!(app.business_organization_id || app.business_name);
+  return { kind: 'individual', detail: forBusiness ? 'Business purpose' : 'Consumer' };
+}

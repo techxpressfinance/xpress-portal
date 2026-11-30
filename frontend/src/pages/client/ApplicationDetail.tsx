@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import ApplicationSummaryBar from '../../components/ApplicationSummaryBar';
+import { parseSectionKeys } from '../../lib/constants';
 import { createPortal } from 'react-dom';
 import { useNavigate, useParams } from 'react-router-dom';
 import api from '../../api/client';
@@ -222,17 +223,8 @@ export default function ApplicationDetail() {
   // null/absent = all sections visible. Staff (broker/admin) always see every
   // section regardless of what was requested of the client.
   const isStaffViewer = user?.role === 'admin' || user?.role === 'broker';
-  const enabledSections: Set<string> | null = (() => {
-    if (!application.client_sections) return null;
-    try {
-      const parsed = JSON.parse(application.client_sections);
-      return Array.isArray(parsed)
-        ? new Set(parsed.filter((s: unknown): s is string => typeof s === 'string'))
-        : null;
-    } catch {
-      return null;
-    }
-  })();
+  // Grouped and older section keys imply each other (lib/constants).
+  const enabledSections: Set<string> | null = parseSectionKeys(application.client_sections);
   const sectionVisible = (...keys: string[]) =>
     isStaffViewer || !enabledSections || keys.some((k) => enabledSections.has(k));
 
@@ -266,19 +258,19 @@ export default function ApplicationDetail() {
             {application.status === 'draft' && !application.is_locked && (
               <Button variant="secondary" size="sm" onClick={() => navigate(`/applications/new?completeId=${id}`)}>
                 <svg className="h-3.5 w-3.5 mr-1.5" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="m16.862 4.487 1.687-1.688a1.875 1.875 0 1 1 2.652 2.652L10.582 16.07a4.5 4.5 0 0 1-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 0 1 1.13-1.897l8.932-8.931Zm0 0L19.5 7.125" /></svg>
-                Edit Application
+                Edit loan details
               </Button>
             )}
             {application.status === 'draft' && (
               <Button
                 variant={allDocsUploaded ? 'success' : 'primary'}
                 size="sm"
-                onClick={() => setShowSubmitConfirm(true)}
-                loading={submittingApplication}
-                disabled={submittingApplication || application.is_locked}
+                // Signing on the profile form is what submits the application now.
+                onClick={() => navigate(`/applications/${id}/complete`)}
+                disabled={application.is_locked}
                 className="px-5"
               >
-                Submit for Review
+                Complete &amp; sign
                 <ArrowRightIcon className="h-3.5 w-3.5 ml-1.5" strokeWidth={2.5} />
               </Button>
             )}

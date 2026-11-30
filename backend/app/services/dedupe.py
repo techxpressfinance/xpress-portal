@@ -21,12 +21,14 @@ from app.models.user import User
 from app.models.settled_deal_snapshot import SettledDealParty
 
 from app.models.contact import Contact, ContactOrganization, Organization
+from app.models.contact_history import ContactAddress, ContactEmployment
 from app.models.client_alert import ClientAlert
 from app.models.entity_note import EntityNote
 from app.models.lead import Lead
 from app.models.lending_history_entry import LendingHistoryEntry
 from app.models.loan_applicant import ApplicationGuarantor, LoanApplicant
 from app.models.loan_application import LoanApplication
+from app.models.organization_address import OrganizationAddress
 from app.models.trust_party import TrustParty
 
 # --- Normalisation -----------------------------------------------------------
@@ -400,6 +402,7 @@ def merge_contacts(db: Session, primary: Contact, duplicates: list[Contact]) -> 
                 setattr(primary, f, (getattr(best, f) or "").strip() or None)
 
     _merge_notes(primary, duplicates)
+    _merge_profile(db, primary, duplicates)
 
     dup_ids = [d.id for d in duplicates]
     for model, column in (
@@ -432,12 +435,48 @@ def merge_contacts(db: Session, primary: Contact, duplicates: list[Contact]) -> 
         db.delete(dup)
 
 
+def _merge_profile(db: Session, primary: Contact, duplicates: list[Contact]) -> None:
+    """Lender profile: each history is kept whole from one record — the
+    primary's, else the first duplicate's that has one — and so is each
+    profile section; the duplicates' leftovers are dropped with them."""
+    from app.services import contact_profile
+
+    _fill_missing(primary, duplicates, ("residential_status", "address_history_note", "employment_history_note"))
+    for model in (ContactAddress, ContactEmployment):
+        has = db.query(model.id).filter(model.contact_id == primary.id).first()
+        for dup in duplicates:
+            rows = db.query(model).filter(model.contact_id == dup.id)
+            if not has and rows.first():
+                rows.update({"contact_id": primary.id}, synchronize_session="fetch")
+                has = True
+                if model is ContactAddress:
+                    current = db.query(ContactAddress).filter(
+                        ContactAddress.contact_id == primary.id, ContactAddress.to_month.is_(None)).first()
+                    if current:
+                        primary.address, primary.suburb = current.address, current.suburb
+                        primary.state, primary.postcode = current.state, current.postcode
+            else:
+                rows.delete(synchronize_session=False)
+    mine = contact_profile.load_sections(primary)
+    for key, value in mine.items():
+        if value != type(value)():
+            continue
+        for dup in duplicates:
+            theirs = contact_profile.load_sections(dup)[key]
+            if theirs != type(theirs)():
+                contact_profile.save_section(primary, key, theirs)
+                break
+
+
 def merge_organizations(db: Session, primary: Organization, duplicates: list[Organization]) -> None:
     """Merge duplicate companies into primary: fill fields, repoint FKs, delete dups.
 
     Caller commits.
     """
-    _fill_missing(primary, duplicates, ("industry", "address", "entity_type", "trust_type"))
+    _fill_missing(primary, duplicates, (
+        "industry", "address", "entity_type", "trust_type", "address_history_note",
+        "accountant_firm", "accountant_name", "accountant_phone", "accountant_email", "accountant_address",
+    ))
     _merge_notes(primary, duplicates)
 
     # ABN moves last: uq_org_abn_tenant means the duplicate must release the
@@ -473,6 +512,24 @@ def merge_organizations(db: Session, primary: Organization, duplicates: list[Org
     db.query(EntityNote).filter(EntityNote.organization_id.in_(dup_ids)).update(
         {"organization_id": primary.id}, synchronize_session="fetch"
     )
+    # Address history: the primary keeps its own; with none, it takes the first
+    # duplicate's that has one (two histories can't be spliced sensibly).
+    has_history = db.query(OrganizationAddress.id).filter(OrganizationAddress.organization_id == primary.id).first()
+    for dup in duplicates:
+        rows = db.query(OrganizationAddress).filter(OrganizationAddress.organization_id == dup.id)
+        if not has_history and rows.first():
+            rows.update({"organization_id": primary.id}, synchronize_session="fetch")
+            has_history = True
+            # organizations.address mirrors the history's current row.
+            current = (
+                db.query(OrganizationAddress)
+                .filter(OrganizationAddress.organization_id == primary.id, OrganizationAddress.to_month.is_(None))
+                .first()
+            )
+            if current:
+                primary.address = current.one_line()[:500]
+        else:
+            rows.delete(synchronize_session=False)
     db.query(TrustParty).filter(TrustParty.linked_organization_id.in_(dup_ids)).update(
         {"linked_organization_id": primary.id}, synchronize_session="fetch"
     )

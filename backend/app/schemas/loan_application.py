@@ -372,6 +372,14 @@ class JourneyOut(BaseModel):
     closed: Optional[str] = None
 
 
+class BusinessEntityRef(BaseModel):
+    id: str
+    name: str
+    entity_type: Optional[str] = None
+    trust_type: Optional[str] = None
+    abn: Optional[str] = None
+
+
 class LoanApplicationOut(BaseModel):
     id: str
     user_id: str
@@ -405,6 +413,9 @@ class LoanApplicationOut(BaseModel):
     # The client↔business link this application implies that nobody has confirmed
     # yet. Present only on detail responses; None once linked or declined.
     pending_business_link: Optional[PendingBusinessLink] = None
+    # The linked entity's legal form — says whether the applicant is a
+    # company, trust, sole trader… (detail view only).
+    business_entity: Optional[BusinessEntityRef] = None
     # Client-filled — Personal
     applicant_title: Optional[str] = None
     applicant_first_name: Optional[str] = None

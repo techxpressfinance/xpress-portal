@@ -35,10 +35,13 @@ REQUIRED_DOC_TYPES = {DocType.id_proof, DocType.address_proof, DocType.bank_stat
 
 # Canonical client-form section keys a broker can toggle, in display order.
 # Must mirror APPLICATION_SECTIONS in frontend/src/lib/constants.ts.
+# Sections a broker can send the client. The first group is what the
+# profile-based form uses (frontend APPLICATION_SECTIONS); the rest are the
+# older, finer keys still accepted and still read by the older views.
 SECTION_KEYS = (
-    "loan_details", "personal", "identification", "contact", "business",
-    "living", "employment", "income", "assets", "liabilities", "expenses",
-    "declarations", "emergency", "documents",
+    "loan_details", "personal", "employment", "expenses", "financial_position",
+    "references", "business", "documents", "declarations",
+    "identification", "contact", "living", "income", "assets", "liabilities", "emergency",
 )
 ALLOWED_SECTIONS = set(SECTION_KEYS)
 from app.services.application_status import change_application_status
@@ -392,7 +395,7 @@ def create_application(
     elif staff_lead and lead_client:
         client_name = lead_client.full_name or "there"
         if lead_is_new:
-            redirect_target = quote(f"/applications/new?completeId={app.id}", safe="")
+            redirect_target = quote(f"/applications/{app.id}/complete", safe="")
             setup_url = f"{FRONTEND_URL}/setup-account?token={lead_setup_token}&redirect={redirect_target}"
             send_setup_account_email(lead_client.email, client_name, setup_url, current_user.full_name, role="client")
         else:
@@ -484,6 +487,8 @@ _CLONE_RESET_COLUMNS = frozenset({
     # Workflow state that belongs to the source application
     "status", "deleted_at", "settled_at", "kanban_column_id", "is_locked",
     "completed_by_id", "completed_at",
+    # What was signed belongs to the source application
+    "profile_snapshot", "client_signed_at",
     "analysis_status", "analysis_result", "analysis_error", "analyzed_at",
     "needs_reconciliation", "reconciliation_note",
     "client_invite_token", "client_invite_email", "client_invite_sent_at",
@@ -500,7 +505,7 @@ _CLONE_RESET_COLUMNS = frozenset({
 _CLONE_PARTY_RESET_COLUMNS = frozenset({
     "id", "created_at", "updated_at", "tenant_id",
     "application_id", "application_guarantor_id",
-    "signature_name", "signed_at", "completed_at",
+    "signature_name", "signed_at", "completed_at", "profile_snapshot",
     "invite_token", "invite_sent_at",
 })
 
@@ -945,11 +950,11 @@ def _attach_invite_urls(result: dict, application: LoanApplication) -> None:
         # Placeholder client — their account-setup link, shown while valid
         # (pre-minted on view for drafts, so it's visible before inviting)
         if _setup_token_valid(user):
-            redirect_target = quote(f"/applications/new?completeId={application.id}", safe="")
+            redirect_target = quote(f"/applications/{application.id}/complete", safe="")
             result["invite_url"] = f"{base}/setup-account?token={user.email_verification_token}&redirect={redirect_target}"
     elif user and user.role.value == "client" and application.status.value == "draft":
         # Set-up client — no secret needed; the portal completion link is shareable
-        result["invite_url"] = f"{base}/applications/new?completeId={application.id}"
+        result["invite_url"] = f"{base}/applications/{application.id}/complete"
 
     # Director / guarantor-signatory magic links (uncompleted parties only)
     token_by_id = {

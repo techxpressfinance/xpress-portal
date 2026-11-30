@@ -13,7 +13,8 @@ from app.services.organizations import contact_organization_link
 # they must never appear in API responses. Single deliberate exception: the
 # application detail GET rebuilds invite URLs for admin/broker viewers only
 # (_attach_invite_urls in the applications router) so invites can be re-shared.
-_SECRET_COLUMNS = {"client_invite_token", "invite_token"}
+# profile_snapshot is served only by its own staff endpoint (and is deferred).
+_SECRET_COLUMNS = {"client_invite_token", "invite_token", "profile_snapshot"}
 
 # Encrypted PII columns the list views never render. Skipping them avoids a
 # Fernet decrypt per column per row on the applications list — lend_extra_data
@@ -222,6 +223,14 @@ def app_with_user(
     ]
 
     data["pending_business_link"] = _pending_business_link(app, db)
+
+    # The linked entity's legal form, so every view can say plainly whether
+    # the applicant is a company, a trust, a sole trader… or a person.
+    org = app.business_organization if app.business_organization_id else None
+    data["business_entity"] = {
+        "id": org.id, "name": org.name, "entity_type": org.entity_type,
+        "trust_type": org.trust_type, "abn": org.abn,
+    } if org else None
 
     # Entity-first commercial readiness: every direct party signed, and every
     # corporate guarantor has at least one signatory and all of them signed.

@@ -13,7 +13,7 @@ import {
   AU_STATES, TITLE_OPTIONS, GENDER_OPTIONS, MARITAL_STATUS_OPTIONS, DOC_TYPE_LABELS,
   LOAN_CATEGORIES, VEHICLE_MAKES, PROPERTY_TYPES,
   EQUIPMENT_TYPES, LOAN_TERM_OPTIONS, VEHICLE_CONDITION_OPTIONS,
-  isConsumerSubType, isBusinessSubType, categoryForSubType, subTypeToLoanType, findLoanSubType
+  parseSectionKeys, isConsumerSubType, isBusinessSubType, categoryForSubType, subTypeToLoanType, findLoanSubType
 } from '../../lib/constants';
 import type { LoanCategory } from '../../lib/constants';
 import type { DocType } from '../../types';
@@ -550,10 +550,9 @@ export default function NewApplication() {
 
         // Broker-selected sections (null/absent = all visible).
         if (data.client_sections) {
-          try {
-            const parsed = JSON.parse(data.client_sections);
-            if (Array.isArray(parsed)) setEnabledSections(new Set(parsed.filter((s: unknown): s is string => typeof s === 'string')));
-          } catch { /* ignore malformed — leave all visible */ }
+          // Grouped and older section keys imply each other (lib/constants).
+          const parsed = parseSectionKeys(data.client_sections);
+          if (parsed) setEnabledSections(parsed);
         }
 
         const lendData = (() => {

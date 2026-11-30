@@ -18,6 +18,7 @@ import ReferrerHistory from '../../components/ReferrerHistory';
 import { ClawbackHistory } from '../../components/ClawbacksPanel';
 import StartContactApplication from '../../components/clients/StartContactApplication';
 import NotesHistoryModal from '../../components/notes/NotesHistoryModal';
+import PersonProfileBoard from '../../components/profile/PersonProfileBoard';
 import { clearsApproval, LOAN_TYPE_LABELS, loanTypeOptions, ENTITY_TYPES, ENTITY_TYPE_CONFIG, TRUST_TYPES, LOAN_CATEGORIES, findLoanSubType } from '../../lib/constants';
 import type { ContactDetail as ContactDetailType, ContactApplication, EntityType, LendingHistoryEntry, RepaymentFrequency, TrustType } from '../../types';
 
@@ -27,7 +28,6 @@ const REPAYMENT_FREQUENCIES: { value: RepaymentFrequency; label: string; short: 
   { value: 'monthly', label: 'Monthly', short: 'mo' },
 ];
 
-const AU_STATES = ['ACT', 'NSW', 'NT', 'QLD', 'SA', 'TAS', 'VIC', 'WA'];
 const LABEL = 'block text-sm font-medium text-foreground mb-1';
 
 interface EditForm {
@@ -38,10 +38,6 @@ interface EditForm {
   phone: string;
   date_of_birth: string;
   drivers_license_number: string;
-  address: string;
-  suburb: string;
-  state: string;
-  postcode: string;
   notes: string;
 }
 
@@ -61,10 +57,6 @@ function EditContactModal({ contact, onClose, onSaved }: {
     phone: contact.phone ?? '',
     date_of_birth: contact.date_of_birth ?? '',
     drivers_license_number: contact.drivers_license_number ?? '',
-    address: contact.address ?? '',
-    suburb: contact.suburb ?? '',
-    state: contact.state ?? '',
-    postcode: contact.postcode ?? '',
     notes: contact.notes ?? '',
   });
   // One email, one client — a changed email is checked as it's typed.
@@ -161,28 +153,7 @@ function EditContactModal({ contact, onClose, onSaved }: {
             </div>
           </div>
 
-          <div>
-            <label className={LABEL}>Street Address</label>
-            <Input placeholder="123 Example St" {...field('address')} />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label className={LABEL}>Suburb</label>
-              <Input placeholder="Suburb" {...field('suburb')} />
-            </div>
-            <div>
-              <label className={LABEL}>State</label>
-              <Select {...field('state')}>
-                <option value="">— Select —</option>
-                {AU_STATES.map(s => <option key={s} value={s}>{s}</option>)}
-              </Select>
-            </div>
-            <div>
-              <label className={LABEL}>Postcode</label>
-              <Input placeholder="0000" {...field('postcode')} />
-            </div>
-          </div>
+          <p className="text-[12px] text-muted-foreground">Their address and its history are edited from the Address history panel.</p>
 
           <div>
             <label className={LABEL}>Notes</label>
@@ -960,7 +931,9 @@ export default function ContactDetail() {
       ]} />
       <PageHeader
         title={`${contact.first_name} ${contact.last_name}`}
-        subtitle="Client profile"
+        subtitle={contact.organizations.length
+          ? `Linked to ${contact.organizations.map((o) => o.role ? `${o.name} (${o.role})` : o.name).join(', ')}`
+          : 'Consumer'}
         action={
           <div className="flex flex-wrap gap-2">
             <Button variant="secondary" size="sm" onClick={() => setEditing(true)}>Edit details</Button>
@@ -976,71 +949,21 @@ export default function ContactDetail() {
       }}>Keep as separate person</Button></Card>}
       {startingApplication && <StartContactApplication contactId={contact.id} onClose={() => setStartingApplication(false)} />}
       <nav className="flex flex-wrap gap-5 border-b border-border pb-3 text-sm" aria-label="Profile sections">
-        <a href="#overview" className="hover:text-primary">Overview</a><a href="#lending-history" className="hover:text-primary">Lending history</a><a href="#referrers" className="hover:text-primary">Referrers</a><a href="#entities" className="hover:text-primary">Entities</a><a href="#portal-access" className="hover:text-primary">Portal access</a>
+        <a href="#overview" className="hover:text-primary">Overview</a><a href="#financial-position" className="hover:text-primary">Financial position</a><a href="#lending-history" className="hover:text-primary">Lending history</a><a href="#referrers" className="hover:text-primary">Referrers</a><a href="#entities" className="hover:text-primary">Entities</a><a href="#portal-access" className="hover:text-primary">Portal access</a>
       </nav>
       <div className="grid gap-4 sm:grid-cols-3">
         <Card><p className="text-sm text-muted-foreground">Applications & settlements</p><p className="text-2xl font-semibold mt-1">{contact.applications.length}</p></Card>
         <Card><p className="text-sm text-muted-foreground">Settled applications</p><p className="text-2xl font-semibold mt-1">{contact.applications.filter(a => a.status === 'settled').length}</p></Card>
         <Card><p className="text-sm text-muted-foreground">External loan records</p><p className="text-2xl font-semibold mt-1">{contact.lending_history.length}</p></Card>
       </div>
-      {/* Contact Info */}
-      <div id="overview" className="grid gap-6 md:grid-cols-2 scroll-mt-6">
-        <Card>
-          <h3 className="text-lg font-semibold mb-4">Personal Information</h3>
-          <dl className="space-y-3 text-sm">
-            <div className="flex justify-between">
-              <dt className="text-muted-foreground">Full Name</dt>
-              <dd className="font-medium">
-                {contact.first_name} {contact.middle_name ? `${contact.middle_name} ` : ''}{contact.last_name}
-              </dd>
-            </div>
-            <div className="flex justify-between">
-              <dt className="text-muted-foreground">Email</dt>
-              <dd>{contact.email || '—'}</dd>
-            </div>
-            <div className="flex justify-between">
-              <dt className="text-muted-foreground">Phone</dt>
-              <dd>{contact.phone || '—'}</dd>
-            </div>
-            <div className="flex justify-between">
-              <dt className="text-muted-foreground">Date of Birth</dt>
-              <dd>{contact.date_of_birth || '—'}</dd>
-            </div>
-            <div className="flex justify-between">
-              <dt className="text-muted-foreground">Driver's License</dt>
-              <dd>{contact.drivers_license_number || '—'}</dd>
-            </div>
-          </dl>
-        </Card>
-
-        <Card>
-          <h3 className="text-lg font-semibold mb-4">Address</h3>
-          <dl className="space-y-3 text-sm">
-            <div className="flex justify-between">
-              <dt className="text-muted-foreground">Street</dt>
-              <dd>{contact.address || '—'}</dd>
-            </div>
-            <div className="flex justify-between">
-              <dt className="text-muted-foreground">Suburb</dt>
-              <dd>{contact.suburb || '—'}</dd>
-            </div>
-            <div className="flex justify-between">
-              <dt className="text-muted-foreground">State</dt>
-              <dd>{contact.state || '—'}</dd>
-            </div>
-            <div className="flex justify-between">
-              <dt className="text-muted-foreground">Postcode</dt>
-              <dd>{contact.postcode || '—'}</dd>
-            </div>
-          </dl>
-          {contact.notes && (
-            <div className="mt-4 pt-4 border-t border-border">
-              <p className="text-sm text-muted-foreground">Notes</p>
-              <p className="text-sm mt-1">{contact.notes}</p>
-            </div>
-          )}
-        </Card>
-      </div>
+      {/* Profile — what lenders ask for about this person, kept here and
+          reused by every loan. */}
+      <section id="overview" className="scroll-mt-6">
+        <PersonProfileBoard
+          person={contact}
+          onAddressChanged={(a) => setContact((prev) => (prev ? { ...prev, ...a } : prev))}
+        />
+      </section>
 
       <section id="lending-history" className="scroll-mt-6">
         <ContactLendingHistory key={contact.id} contact={contact} onAdd={() => setLendingModal({ entry: null })} onNotes={() => setShowNotesHistory(true)} onEditLoan={entry => setLendingModal({ entry })} onDeleteLoan={handleDeleteLendingEntry} onEditApplication={setEditingApp} deletingId={deletingEntryId} />

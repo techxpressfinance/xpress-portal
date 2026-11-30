@@ -35,6 +35,16 @@ class PublicApplyOut(BaseModel):
     # True when the token belongs to an additional director (not the primary applicant)
     is_director: bool = False
     business_name: Optional[str] = None
+    # For the profile-based form: who is borrowing, which sections the broker
+    # asked for (JSON list, null = all), the party's role, and whether this
+    # person has already signed.
+    applicant_type: Optional[str] = None
+    # Who is borrowing, by name — the entity, or the main applicant. For a
+    # director's link this differs from applicant_first/last_name (theirs).
+    applicant_name: Optional[str] = None
+    client_sections: Optional[str] = None
+    role: Optional[str] = None
+    signed: bool = False
 
 
 class PublicApplySubmit(BaseModel):
@@ -151,6 +161,12 @@ def _apply_identification(target, data: "PublicApplySubmit") -> None:
     target.lend_extra_data = json.dumps(extra)
 
 
+def _applicant_name(app: LoanApplication) -> Optional[str]:
+    if app.applicant_type == "company" and app.business_name:
+        return app.business_name
+    return " ".join(p for p in (app.applicant_first_name, app.applicant_last_name) if p) or app.business_name
+
+
 @router.get("/{token}", response_model=PublicApplyOut)
 def get_public_application(
     token: str,
@@ -174,6 +190,11 @@ def get_public_application(
             client_invite_email=resolved.invite_email,
             is_director=True,
             business_name=app.business_name,
+            applicant_type=app.applicant_type,
+            applicant_name=_applicant_name(app),
+            client_sections=app.client_sections,
+            role=resolved.role,
+            signed=bool(resolved.completed_at),
         )
 
     return PublicApplyOut(
@@ -187,6 +208,11 @@ def get_public_application(
         client_invite_email=resolved.client_invite_email,
         is_director=False,
         business_name=resolved.business_name,
+        applicant_type=resolved.applicant_type,
+        applicant_name=_applicant_name(resolved),
+        client_sections=resolved.client_sections,
+        role="applicant",
+        signed=resolved.status != ApplicationStatus.draft,
     )
 
 
@@ -236,4 +262,86 @@ def submit_public_application(
     resolved.status = ApplicationStatus.application_received
     log_activity(db, resolved.user_id, "submitted_public_form", "application", resolved.id, tenant_id=tenant_id)
     db.commit()
+    return {"success": True}
+
+
+# ── The profile-based form, on a no-login link ───────────────────────────────
+# The holder of a link edits their own profile (the contact behind the
+# application or behind their party row) until they sign. Same operations as
+# staff and signed-in clients use — see routers/contact_profile.py.
+
+from app.routers import contact_profile as profile_ops  # noqa: E402
+from app.schemas.contact_profile import (  # noqa: E402
+    ContactAddressesIn, ContactBasicsIn, ContactEmploymentsIn, ContactProfileOut, SignIn,
+)
+from app.services import contact_profile as profiles  # noqa: E402
+
+# Editing a profile is many small saves; allow more than the old one-shot form.
+_profile_limiter = RateLimiter(max_requests=120, window_seconds=60)
+
+
+def _token_profile(token: str, request: Request, db: Session, tenant_id: str, *, write: bool):
+    _profile_limiter.check(request)
+    resolved = _resolve_token(token, tenant_id, db)
+    app = resolved.application if isinstance(resolved, LoanApplicant) else resolved
+    if app.deleted_at is not None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid or expired link")
+    if write:
+        done = resolved.completed_at if isinstance(resolved, LoanApplicant) else app.status != ApplicationStatus.draft
+        if done:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                                detail="You've already signed — contact your broker to change anything")
+    contact = profile_ops.contact_for_party(db, app, resolved, tenant_id)
+    db.flush()
+    return app, resolved, contact
+
+
+@router.get("/{token}/profile/profile", response_model=ContactProfileOut)
+def token_profile(token: str, request: Request, db: Session = Depends(get_db), tenant_id: str = Depends(get_tenant_id)):
+    _, _, contact = _token_profile(token, request, db, tenant_id, write=False)
+    db.commit()
+    return profiles.profile_out(db, contact)
+
+
+@router.put("/{token}/profile/addresses", response_model=ContactProfileOut)
+def token_addresses(token: str, data: ContactAddressesIn, request: Request, db: Session = Depends(get_db),
+                    tenant_id: str = Depends(get_tenant_id)):
+    app, _, contact = _token_profile(token, request, db, tenant_id, write=True)
+    return profile_ops.op_addresses(db, contact, data, app.user_id, tenant_id)
+
+
+@router.put("/{token}/profile/employments", response_model=ContactProfileOut)
+def token_employments(token: str, data: ContactEmploymentsIn, request: Request, db: Session = Depends(get_db),
+                      tenant_id: str = Depends(get_tenant_id)):
+    app, _, contact = _token_profile(token, request, db, tenant_id, write=True)
+    return profile_ops.op_employments(db, contact, data, app.user_id, tenant_id)
+
+
+@router.put("/{token}/profile/basics", response_model=ContactProfileOut)
+def token_basics(token: str, data: ContactBasicsIn, request: Request, db: Session = Depends(get_db),
+                 tenant_id: str = Depends(get_tenant_id)):
+    app, _, contact = _token_profile(token, request, db, tenant_id, write=True)
+    return profile_ops.op_basics(db, contact, data, app.user_id, tenant_id, may_change_email=False)
+
+
+@router.get("/{token}/profile/financial-position/xlsx")
+def token_xlsx(token: str, request: Request, db: Session = Depends(get_db), tenant_id: str = Depends(get_tenant_id)):
+    app, _, contact = _token_profile(token, request, db, tenant_id, write=False)
+    return profile_ops.op_xlsx(db, contact, app.user_id, tenant_id)
+
+
+@router.put("/{token}/profile/profile/{section}", response_model=ContactProfileOut)
+def token_section(token: str, section: str, body: dict, request: Request, db: Session = Depends(get_db),
+                  tenant_id: str = Depends(get_tenant_id)):
+    app, _, contact = _token_profile(token, request, db, tenant_id, write=True)
+    return profile_ops.op_section(db, contact, section, body, app.user_id, tenant_id)
+
+
+@router.post("/{token}/profile/sign")
+def token_sign(token: str, data: SignIn, request: Request, db: Session = Depends(get_db),
+               tenant_id: str = Depends(get_tenant_id)):
+    """Sign: the declaration, the signature and a frozen copy of the profile."""
+    app, party, contact = _token_profile(token, request, db, tenant_id, write=True)
+    profile_ops.sign(db, app, party, contact, data, app.user_id, tenant_id)
+    profile_ops.tell_brokers(db, app, tenant_id)
     return {"success": True}
