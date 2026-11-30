@@ -80,6 +80,8 @@ class LoanApplicant(Base):
     change_of_circumstances: Mapped[Optional[bool]] = mapped_column(nullable=True)
     signature_name: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
     signed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # This party's profile as it stood when they signed (see LoanApplication).
+    profile_snapshot: Mapped[Optional[str]] = mapped_column(EncryptedString(), nullable=True, deferred=True)
 
     # Per-applicant magic-link invite (hybrid: each director invitable independently)
     invite_token: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)

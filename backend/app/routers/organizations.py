@@ -14,11 +14,14 @@ from app.models.client_alert import ClientAlert
 from app.models.entity_note import EntityNote
 from app.models.loan_applicant import ApplicationGuarantor
 from app.models.lending_history_entry import LendingHistoryEntry
+from app.models.organization_address import OrganizationAddress
 from app.models.loan_application import LoanApplication
 from app.models.trust_party import TrustParty
 from app.models.user import User
 from app.schemas.organization import (
     EntitySearchResult,
+    OrganizationAddressesIn,
+    OrganizationAddressesOut,
     OrganizationContactLink,
     OrganizationLinkUpdate,
     OrganizationPersonIn,
@@ -108,6 +111,12 @@ def _org_with_counts(org: Organization, db: Session) -> dict:
         "trust_type": org.trust_type,
         "no_abn_confirmed": org.no_abn_confirmed,
         "no_abn_confirmed_at": org.no_abn_confirmed_at,
+        "accountant_firm": org.accountant_firm,
+        "accountant_name": org.accountant_name,
+        "accountant_phone": org.accountant_phone,
+        "accountant_email": org.accountant_email,
+        "accountant_address": org.accountant_address,
+        "address_history_note": org.address_history_note,
         "abr_entity_type_name": org.abr_entity_type_name,
         "abn_status": org.abn_status,
         "abn_active_from": org.abn_active_from,
@@ -121,6 +130,29 @@ def _org_with_counts(org: Organization, db: Session) -> dict:
         "application_count": application_count,
         "created_at": org.created_at,
         "updated_at": org.updated_at,
+    }
+
+
+def _address_rows(db: Session, org_id: str) -> list[OrganizationAddress]:
+    """The entity's address history: the current address first, then newest first."""
+    rows = db.query(OrganizationAddress).filter(OrganizationAddress.organization_id == org_id).all()
+    return sorted(rows, key=lambda r: (r.to_month is not None, _desc(r.to_month), _desc(r.from_month)))
+
+
+def _desc(month: Optional[str]) -> str:
+    # Sort key that puts later "YYYY-MM" months first (and unknowns last).
+    return "".join(chr(ord("9") - int(ch) + ord("0")) if ch.isdigit() else ch for ch in month) if month else "~"
+
+
+def _address_out(row: OrganizationAddress) -> dict:
+    return {
+        "id": row.id,
+        "address": row.address,
+        "suburb": row.suburb,
+        "state": row.state,
+        "postcode": row.postcode,
+        "from_month": row.from_month,
+        "to_month": row.to_month,
     }
 
 
@@ -650,6 +682,7 @@ def get_organization(
         "contacts": contacts,
         "applications": applications,
         "trust_parties": [_trust_party_dict(p) for p in _ordered_parties(org.trust_parties)],
+        "addresses": [_address_out(r) for r in _address_rows(db, org.id)],
         "referrer_history": history,
     }
 
@@ -701,7 +734,8 @@ def update_organization(
         payload.pop("abn")
     if "acn" in payload:
         payload["acn"] = _normalize_acn(payload["acn"], resulting_abn, entity_type)
-    for key in ("name", "industry", "address"):
+    for key in ("name", "industry", "address", "accountant_firm", "accountant_name",
+                "accountant_phone", "accountant_email", "accountant_address"):
         if key in payload and payload[key] is not None:
             payload[key] = payload[key].strip() or None
     for field, value in payload.items():
@@ -716,6 +750,60 @@ def update_organization(
     db.commit()
     db.refresh(org)
     return _org_with_counts(org, db)
+
+
+@router.put("/{org_id}/addresses", response_model=OrganizationAddressesOut)
+def replace_addresses(
+    org_id: str,
+    data: OrganizationAddressesIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role("admin", "broker")),
+    tenant_id: str = Depends(get_tenant_id),
+):
+    """Replace the entity's business address history (and the note explaining a
+    history shorter than three years). The current row's text is copied onto
+    ``organizations.address``, which everything else reads."""
+    org = _get_org_in_tenant(org_id, tenant_id, db)
+    this_month = datetime.now(timezone.utc).strftime("%Y-%m")
+
+    def clean(value: Optional[str]) -> Optional[str]:
+        return (value or "").strip() or None
+
+    current = [a for a in data.addresses if not a.to_month]
+    if data.addresses and len(current) != 1:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Mark exactly one address as the current one (no end month)",
+        )
+    for a in data.addresses:
+        if a.from_month and a.from_month > this_month:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"{a.address}: the start month is in the future")
+        if a.to_month and a.to_month > this_month:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"{a.address}: the end month is in the future")
+        if a.from_month and a.to_month and a.to_month < a.from_month:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"{a.address}: the end month is before the start month")
+
+    db.query(OrganizationAddress).filter(OrganizationAddress.organization_id == org.id).delete(synchronize_session=False)
+    for a in data.addresses:
+        db.add(OrganizationAddress(
+            tenant_id=org.tenant_id,
+            organization_id=org.id,
+            address=a.address.strip(),
+            suburb=clean(a.suburb),
+            state=clean(a.state),
+            postcode=clean(a.postcode),
+            from_month=a.from_month,
+            to_month=a.to_month,
+        ))
+    db.flush()
+    rows = _address_rows(db, org.id)
+    current_row = next((r for r in rows if r.to_month is None), None)
+    org.address = current_row.one_line()[:500] if current_row else None
+    org.address_history_note = clean(data.note)
+    log_activity(db, current_user.id, "entity_addresses_updated", "organization", org.id,
+                 {"addresses": len(rows)}, tenant_id=tenant_id)
+    db.commit()
+    return {"addresses": [_address_out(r) for r in rows], "note": org.address_history_note, "address": org.address}
 
 
 @router.post("/{org_id}/abr-refresh", response_model=OrganizationOut)
@@ -835,6 +923,7 @@ def delete_organization(
         db.delete(guarantor)
 
     db.query(EntityNote).filter(EntityNote.organization_id == org_id).delete(synchronize_session=False)
+    db.query(OrganizationAddress).filter(OrganizationAddress.organization_id == org_id).delete(synchronize_session=False)
     db.query(ClientAlert).filter(ClientAlert.organization_id == org_id).delete(synchronize_session=False)
     db.delete(org)
     db.commit()

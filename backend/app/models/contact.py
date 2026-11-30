@@ -42,8 +42,20 @@ class Organization(TenantScoped, Base):
     # rather than always derived.
     acn: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     industry: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    # The current business address. With an address history recorded
+    # (OrganizationAddress) this is a copy of its current row's text.
     address: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    # Why the address history stops short of three years (records lost, the
+    # client can't recall) — recording it closes the history off.
+    address_history_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    # The entity's accountant — a firm and the person there we deal with.
+    accountant_firm: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    accountant_name: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    accountant_phone: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    accountant_email: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    accountant_address: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
 
     # Snapshot of the Australian Business Register record for ``abn`` (see
     # services/organizations.refresh_from_abr). Kept apart from the broker-edited
@@ -111,6 +123,17 @@ class Contact(TenantScoped, Base):
     state: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
     postcode: Mapped[Optional[str]] = mapped_column(EncryptedString(), nullable=True)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Lender profile (see routers/contact_profile.py). Living situation at the
+    # current address — "renting" brings in the landlord details.
+    residential_status: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    # Why the address / employment history stops short of three years.
+    address_history_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    employment_history_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # JSON, encrypted: personal references, landlord, accountant, monthly
+    # income and the statement of financial position (services/contact_profile.py).
+    # Deferred: only the profile endpoints read it, so contact lists don't pay
+    # for decrypting it.
+    profile_data: Mapped[Optional[str]] = mapped_column(EncryptedString(), nullable=True, deferred=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime,

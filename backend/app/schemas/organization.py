@@ -64,6 +64,11 @@ class OrganizationUpdate(BaseModel):
     notes: Optional[str] = None
     trust_type: Optional[str] = Field(default=None, max_length=30)
     no_abn_confirmed: Optional[bool] = None
+    accountant_firm: Optional[str] = Field(default=None, max_length=200)
+    accountant_name: Optional[str] = Field(default=None, max_length=200)
+    accountant_phone: Optional[str] = Field(default=None, max_length=50)
+    accountant_email: Optional[str] = Field(default=None, max_length=200)
+    accountant_address: Optional[str] = Field(default=None, max_length=500)
 
     _check_entity_type = field_validator("entity_type")(_validate_entity_type)
     _check_trust_type = field_validator("trust_type")(_validate_trust_type)
@@ -81,6 +86,12 @@ class OrganizationOut(BaseModel):
     trust_type: Optional[str] = None
     no_abn_confirmed: bool = False
     no_abn_confirmed_at: Optional[datetime] = None
+    accountant_firm: Optional[str] = None
+    accountant_name: Optional[str] = None
+    accountant_phone: Optional[str] = None
+    accountant_email: Optional[str] = None
+    accountant_address: Optional[str] = None
+    address_history_note: Optional[str] = None
     # Australian Business Register snapshot (read-only; see refresh_from_abr)
     abr_entity_type_name: Optional[str] = None
     abn_status: Optional[str] = None
@@ -206,6 +217,45 @@ class OrganizationApplicationOut(BaseModel):
     referrer: Optional[ReferrerRefOut] = None
 
 
+_MONTH = r"^\d{4}-(0[1-9]|1[0-2])$"
+
+
+class OrganizationAddressIn(BaseModel):
+    address: str = Field(min_length=1, max_length=300)
+    suburb: Optional[str] = Field(default=None, max_length=100)
+    state: Optional[str] = Field(default=None, max_length=10)
+    postcode: Optional[str] = Field(default=None, max_length=10)
+    # "YYYY-MM". No to_month = the current address.
+    from_month: Optional[str] = Field(default=None, pattern=_MONTH)
+    to_month: Optional[str] = Field(default=None, pattern=_MONTH)
+
+
+class OrganizationAddressesIn(BaseModel):
+    """The whole address history, replacing what was there."""
+
+    addresses: list[OrganizationAddressIn] = Field(default_factory=list, max_length=30)
+    note: Optional[str] = Field(default=None, max_length=2000)
+
+
+class OrganizationAddressOut(BaseModel):
+    id: str
+    address: str
+    suburb: Optional[str] = None
+    state: Optional[str] = None
+    postcode: Optional[str] = None
+    from_month: Optional[str] = None
+    to_month: Optional[str] = None
+
+    model_config = {"from_attributes": True}
+
+
+class OrganizationAddressesOut(BaseModel):
+    addresses: list[OrganizationAddressOut] = []
+    note: Optional[str] = None
+    # The copy of the current address kept on the entity.
+    address: Optional[str] = None
+
+
 class OrganizationBusinessDetails(BaseModel):
     """Business facts as stated on the entity's newest application."""
 
@@ -222,6 +272,8 @@ class OrganizationDetailOut(OrganizationOut):
     contacts: list[OrganizationContactOut] = []
     applications: list[OrganizationApplicationOut] = []
     trust_parties: list[TrustPartyOut] = []
+    # Business address history, newest first.
+    addresses: list[OrganizationAddressOut] = []
     # Every referrer credit across the entity's applications, newest first.
     referrer_history: list[ReferrerChangeOut] = []
 

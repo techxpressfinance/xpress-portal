@@ -226,6 +226,8 @@ export interface LoanApplication {
   /** Borrowing entity this application is linked to (resolved from the ABN, or
    *  the name when the entity — e.g. a trust — has none). */
   business_organization_id: string | null;
+  /** The linked entity's legal form (detail view only). */
+  business_entity?: { id: string; name: string; entity_type: string | null; trust_type: string | null; abn: string | null } | null;
   /** CRM client this application belongs to. Null until one is chosen — the
    *  applicant is otherwise only the name and email typed onto the row. */
   contact_id: string | null;
@@ -263,6 +265,8 @@ export interface LoanApplication {
   deleted_at: string | null;
   // Broker lock — prevents client from editing the draft
   is_locked: boolean;
+  /** When the applicant signed through the profile form (a copy of their profile was frozen then). */
+  client_signed_at?: string | null;
   // Broker-selected sections the client may complete (JSON array string; null = all)
   client_sections?: string | null;
   // True when the client user record exists but hasn't been invited yet
@@ -2007,6 +2011,14 @@ export interface Organization {
   trust_type: TrustType | null;
   no_abn_confirmed: boolean;
   no_abn_confirmed_at: string | null;
+  /** The entity's accountant — the firm and the person there. */
+  accountant_firm?: string | null;
+  accountant_name?: string | null;
+  accountant_phone?: string | null;
+  accountant_email?: string | null;
+  accountant_address?: string | null;
+  /** Why the business address history stops short of three years. */
+  address_history_note?: string | null;
   // Australian Business Register snapshot — read-only, refreshed from the ABN.
   /** The register's own label, e.g. "Australian Private Company". */
   abr_entity_type_name: string | null;
@@ -2088,8 +2100,189 @@ export interface OrganizationBusinessDetails {
   gst_registered: boolean | null;
 }
 
+/** One period at one address in a history ("YYYY-MM" months). No `to_month`
+ *  = the current address; no `from_month` = start not known yet. */
+export interface AddressPeriod {
+  id?: string;
+  address: string;
+  suburb: string | null;
+  state: string | null;
+  postcode: string | null;
+  from_month: string | null;
+  to_month: string | null;
+}
+
+/* ── A person's lender profile (contacts/{id}/profile) ─────────────────── */
+
+export type ResidentialStatus = 'own_outright' | 'mortgage' | 'renting' | 'boarding' | 'with_parents' | 'other';
+export type EmploymentType = 'full_time' | 'part_time' | 'casual' | 'contract' | 'self_employed' | 'unemployed' | 'retired' | 'other';
+export type PayFrequency = 'weekly' | 'fortnightly' | 'monthly';
+
+export interface EmploymentPeriod {
+  id?: string;
+  employer: string;
+  occupation: string | null;
+  employment_type: EmploymentType | null;
+  employer_contact?: string | null;
+  employer_phone?: string | null;
+  employer_address?: string | null;
+  from_month: string | null;
+  to_month: string | null;
+}
+
+export type Gender = 'male' | 'female' | 'other' | 'not_stated';
+export type MaritalStatus = 'single' | 'married' | 'de_facto' | 'separated' | 'divorced' | 'widowed';
+
+export interface PersonPersonal {
+  gender: Gender | null;
+  marital_status: MaritalStatus | null;
+  dependants: { date_of_birth: string | null }[];
+  licence_expiry: string | null;
+  licence_state: string | null;
+}
+
+/** Monthly living expenses by HEM category (lib/expenses.ts). */
+export interface PersonExpenses {
+  amounts: Record<string, number>;
+  notes: string | null;
+}
+
+export interface PersonalReference {
+  name: string;
+  address: string | null;
+  phone: string | null;
+  relationship: string | null;
+}
+
+export interface LandlordDetails {
+  agency_or_owner: string | null;
+  contact_name: string | null;
+  phone: string | null;
+  address: string | null;
+  rent_amount: number | null;
+  rent_frequency: PayFrequency | null;
+}
+
+export interface PersonAccountant {
+  name: string | null;
+  firm: string | null;
+  phone: string | null;
+  email: string | null;
+}
+
+/** Net monthly income. */
+export interface PersonIncome {
+  payg_net: number | null;
+  business_net: number | null;
+  business_details: string | null;
+  spouse_net: number | null;
+  spouse_job: string | null;
+  other_net: number | null;
+  other_details: string | null;
+}
+
+export type FinancialItemKind =
+  | 'cash' | 'property' | 'credit_card' | 'home_contents' | 'vehicle' | 'super' | 'shares' | 'other_asset'
+  | 'personal_loan' | 'asset_loan' | 'business_loan';
+export type Ownership = 'sole' | 'joint_partner' | 'joint_other' | 'company' | 'trust' | 'other';
+
+export interface FinancialItem {
+  id: string;
+  kind: FinancialItemKind;
+  usage?: 'owner_occupied' | 'investment' | null;
+  details?: string | null;
+  ownership?: Ownership | null;
+  owners?: string | null;
+  value?: number | null;
+  has_loan?: boolean | null;
+  debt?: number | null;
+  limit?: number | null;
+  lender?: string | null;
+  /** Per month. */
+  repayment?: number | null;
+  interest_rate?: number | null;
+  start_month?: string | null;
+  term_years?: number | null;
+  balloon?: number | null;
+  rental_income?: number | null;
+  rental_frequency?: PayFrequency | null;
+  notes?: string | null;
+}
+
+export interface FinancialPosition {
+  items: FinancialItem[];
+  /** "Notes for the application". */
+  notes: string | null;
+}
+
+export interface ContactBasics {
+  first_name: string;
+  middle_name: string | null;
+  last_name: string;
+  email: string | null;
+  phone: string | null;
+  date_of_birth: string | null;
+  drivers_license_number: string | null;
+}
+
+export interface ContactProfile {
+  basics: ContactBasics;
+  residential_status: ResidentialStatus | null;
+  addresses: AddressPeriod[];
+  address_history_note: string | null;
+  employments: EmploymentPeriod[];
+  employment_history_note: string | null;
+  personal: PersonPersonal;
+  references: { items: PersonalReference[] };
+  landlord: LandlordDetails;
+  accountant: PersonAccountant;
+  income: PersonIncome;
+  financial_position: FinancialPosition;
+  expenses: PersonExpenses;
+}
+
+/** What the application PDF prints about its people and entity
+ *  (GET /applications/{id}/print-profiles). */
+export interface PrintProfiles {
+  people: {
+    contact_id: string;
+    role: string;
+    signed_at: string | null;
+    /** 'signed' = the copy frozen when they signed; 'current' = not signed yet. */
+    source: 'signed' | 'current';
+    profile: ContactProfile;
+  }[];
+  entity: {
+    name: string;
+    entity_type: string | null;
+    trust_type: string | null;
+    abr_entity_type_name: string | null;
+    abn: string | null;
+    acn: string | null;
+    abn_status: string | null;
+    abn_active_from: string | null;
+    gst_registered: boolean | null;
+    gst_from: string | null;
+    trading_names: string[];
+    industry: string | null;
+    addresses: { address: string; from_month: string | null; to_month: string | null }[];
+    current_address: string | null;
+    address_history_note: string | null;
+    accountant: { firm: string | null; name: string | null; phone: string | null; email: string | null; address: string | null };
+    people: { name: string; role: string | null }[];
+  } | null;
+}
+
+export interface HistorySuggestions {
+  addresses: (Omit<AddressPeriod, 'id' | 'from_month' | 'to_month'> & { seen_month: string; time_at_address: string | null })[];
+  employments: { employer: string; occupation: string | null; employment_type: EmploymentType | null; seen_month: string }[];
+  residential_status: ResidentialStatus | null;
+}
+
 export interface OrganizationDetail extends Organization {
   business_details: OrganizationBusinessDetails | null;
+  /** Business address history — the current address first. */
+  addresses?: AddressPeriod[];
   contacts: OrganizationContactLite[];
   applications: OrganizationApplicationLite[];
   trust_parties: TrustParty[];

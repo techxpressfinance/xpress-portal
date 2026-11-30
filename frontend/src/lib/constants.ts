@@ -522,22 +522,42 @@ export const VEHICLE_CONDITION_OPTIONS = ['New', 'Used - Excellent', 'Used - Goo
 
 // Client-form sections a broker can choose to show/hide for the client.
 // Keys must mirror SECTION_KEYS in backend/app/routers/applications.py.
+// What a broker can send the client to fill in, grouped the way the profile
+// form shows them. Mirrors SECTION_KEYS in backend routers/applications.py.
 export const APPLICATION_SECTIONS = [
-  { key: 'loan_details', label: 'Loan Details' },
-  { key: 'personal', label: 'Personal Details' },
-  { key: 'identification', label: 'Identification' },
-  { key: 'contact', label: 'Contact Details' },
-  { key: 'business', label: 'Business Details' },
-  { key: 'living', label: 'Living Situation' },
-  { key: 'employment', label: 'Employment' },
-  { key: 'income', label: 'Income' },
-  { key: 'assets', label: 'Assets' },
-  { key: 'liabilities', label: 'Liabilities' },
-  { key: 'expenses', label: 'Monthly Expenses' },
-  { key: 'declarations', label: 'Declarations' },
-  { key: 'emergency', label: 'Emergency Contact' },
-  { key: 'documents', label: 'Supporting Documents' },
+  { key: 'loan_details', label: 'Loan details' },
+  { key: 'personal', label: 'Personal details & address history' },
+  { key: 'employment', label: 'Employment & income' },
+  { key: 'expenses', label: 'Monthly expenses' },
+  { key: 'financial_position', label: 'Assets & liabilities' },
+  { key: 'references', label: 'References & accountant' },
+  { key: 'business', label: 'Business details' },
+  { key: 'documents', label: 'Supporting documents' },
+  { key: 'declarations', label: 'Declaration & signature' },
 ] as const;
+
+// Older, finer section keys, still read by the older application views. A
+// grouped key turns its older ones on, and an older key its group.
+const SECTION_ALIASES: Record<string, string[]> = {
+  personal: ['identification', 'contact', 'living', 'emergency'],
+  employment: ['income'],
+  financial_position: ['assets', 'liabilities'],
+};
+
+/** The broker's chosen sections (client_sections JSON), with older and newer
+ *  keys implying each other. Null when everything is visible. */
+export function parseSectionKeys(raw: string | null | undefined): Set<string> | null {
+  if (!raw) return null;
+  let keys: unknown;
+  try { keys = JSON.parse(raw); } catch { return null; }
+  if (!Array.isArray(keys)) return null;
+  const out = new Set<string>(keys.filter((k): k is string => typeof k === 'string'));
+  for (const [group, olds] of Object.entries(SECTION_ALIASES)) {
+    if (out.has(group)) olds.forEach((k) => out.add(k));
+    if (olds.some((k) => out.has(k))) out.add(group);
+  }
+  return out;
+}
 
 export type ApplicationSectionKey = (typeof APPLICATION_SECTIONS)[number]['key'];
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { LOAN_CATEGORIES, applicationLoanCategory } from '../lib/constants';
-import { applicantCounterpart, applicantDisplayName, applicantEmail, isCompanyApplicant } from '../lib/applicantName';
+import { applicantCounterpart, applicantDisplayName, applicantEmail, applicantKind, isCompanyApplicant } from '../lib/applicantName';
 import type { LoanApplication } from '../types';
 
 /**
@@ -26,6 +26,7 @@ export default function ApplicationSummaryBar({ application, actions, breadcrumb
   const personName = (p: { applicant_first_name?: string | null; applicant_last_name?: string | null }) =>
     [p.applicant_first_name, p.applicant_last_name].filter(Boolean).join(' ');
   const headline = applicantDisplayName(application);
+  const kind = applicantKind(application);
   const parties = application.additional_applicants || [];
   // Individual guarantors by name, then any company guaranteeing the loan.
   const guarantorNames = [
@@ -113,9 +114,17 @@ export default function ApplicationSummaryBar({ application, actions, breadcrumb
           ].join(', '),
         }}
       >
-        <strong className="text-[19px] font-bold tracking-[-0.02em] text-foreground">
-          {headline || '—'}
-        </strong>
+        <div className="min-w-0">
+          {/* Says outright who is borrowing — an entity or a person. */}
+          <div className={`mb-0.5 inline-flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.12em] ${kind.kind === 'entity' ? 'text-[var(--led-violet,#6d28d9)]' : 'text-[var(--led-info,#1d4ed8)]'}`}>
+            <span aria-hidden>{kind.kind === 'entity' ? '▣' : '●'}</span>
+            {kind.kind === 'entity' ? 'Entity applicant' : 'Individual applicant'}
+            <span className="font-medium normal-case tracking-normal text-muted-foreground">· {kind.detail}</span>
+          </div>
+          <strong className="block text-[19px] font-bold tracking-[-0.02em] text-foreground">
+            {headline || '—'}
+          </strong>
+        </div>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">{details}</div>
       </div>
     </div>

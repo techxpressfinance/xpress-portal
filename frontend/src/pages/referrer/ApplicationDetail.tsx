@@ -5,6 +5,8 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
 import api from '../../api/client';
 import ApplicationSummaryBar from '../../components/ApplicationSummaryBar';
+import ProfilesReadOnly from '../../components/profile/ProfilesReadOnly';
+import { parseSectionKeys } from '../../lib/constants';
 import DirectorsSection from '../../components/DirectorsSection';
 import DocumentPreviewModal from '../../components/DocumentPreviewModal';
 import DocumentUploader from '../../components/DocumentUploader';
@@ -13,12 +15,12 @@ import JourneyTracker from '../../components/JourneyTracker';
 import { useToast } from '../../components/Toast';
 import { useFileDownload } from '../../hooks/useFileDownload';
 import { useTabParam } from '../../hooks/useTabParam';
-import { Card, Badge, Button, ConfirmDialog, Breadcrumbs, DatePicker } from '../../components/ui';
+import { Card, Badge, Button, ConfirmDialog, Breadcrumbs } from '../../components/ui';
 import { getErrorMessage, formatDate, formatTime, formatDateTime, getInitials } from '../../lib/utils';
 import { applicantDisplayName, applicantEmail } from '../../lib/applicantName';
 import { DOC_TYPE_LABELS, OCR_STATUS_BADGE, RECOMMENDED_DOC_TYPES, LOAN_TYPE_LABELS, loanTypeOptions } from '../../lib/constants';
 import { downloadQuoteSheetPdf } from '../../lib/pdfExport';
-import { RESIDENCY_STATUSES, VISA_CATEGORIES, isVisaHolder, normalizeResidencyStatus } from '../../lib/residency';
+import { isVisaHolder, normalizeResidencyStatus } from '../../lib/residency';
 import type { ClientMessage, DocType, Document, DocumentRequest, LoanApplication, LoanType, User } from '../../types';
 import { ArrowDownTrayIcon, ArrowLeftIcon, ArrowPathIcon, ArrowUpTrayIcon, ChatBubbleBottomCenterTextIcon, ChatBubbleOvalLeftEllipsisIcon, CheckCircleIcon, CheckIcon, DocumentTextIcon, ExclamationCircleIcon, PaperAirplaneIcon, PencilSquareIcon, PlusIcon, TrashIcon, UserIcon, XMarkIcon } from '@heroicons/react/24/outline';
 
@@ -87,7 +89,7 @@ export default function ReferrerApplicationDetail() {
     signature_name: '', emergency_contact_name: '', emergency_contact_relationship: '',
     emergency_contact_phone: '',
   };
-  const { register: regEdit, reset: resetEdit, handleSubmit: handleEditSubmit, watch: watchEdit, setValue: setValueEdit, formState: { errors: editErrors } } = useForm({ defaultValues: EDIT_DEFAULTS });
+  const { register: regEdit, reset: resetEdit, handleSubmit: handleEditSubmit, watch: watchEdit, formState: { errors: editErrors } } = useForm({ defaultValues: EDIT_DEFAULTS });
 
   // Check if referrer is handling the client (self-managed mode)
   const isSelfManaged = application?.client_engagement_model === 'self_managed';
@@ -356,17 +358,8 @@ export default function ReferrerApplicationDetail() {
   // Broker-selected sections the client may complete (JSON array of section keys).
   // null/absent = all sections visible. A referrer must not see or edit anything
   // beyond what the broker exposed to the client — mirrors the client view's gating.
-  const enabledSections: Set<string> | null = (() => {
-    if (!application?.client_sections) return null;
-    try {
-      const parsed = JSON.parse(application.client_sections);
-      return Array.isArray(parsed)
-        ? new Set(parsed.filter((s: unknown): s is string => typeof s === 'string'))
-        : null;
-    } catch {
-      return null;
-    }
-  })();
+  // Grouped and older section keys imply each other (lib/constants).
+  const enabledSections: Set<string> | null = parseSectionKeys(application?.client_sections);
   const sectionVisible = (...keys: string[]) =>
     !enabledSections || keys.some((k) => enabledSections.has(k));
 
@@ -502,144 +495,9 @@ export default function ReferrerApplicationDetail() {
               )}
             </Card>
 
-            {/* Personal Details */}
-            <Card>
-              <h2 className="text-[15px] font-semibold text-foreground mb-5">Personal Details</h2>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="rounded-xl bg-secondary/50 p-3.5 sm:col-span-2">
-                  <p className="text-[12px] text-muted-foreground">Full Name</p>
-                  <p className="mt-0.5 text-[14px] font-medium text-foreground">
-                    {[application.applicant_title, application.applicant_first_name, application.applicant_middle_name, application.applicant_last_name].filter(Boolean).join(' ') || '—'}
-                  </p>
-                </div>
-                <div className="rounded-xl bg-secondary/50 p-3.5">
-                  <p className="text-[12px] text-muted-foreground">Date of Birth</p>
-                  <p className="mt-0.5 text-[14px] font-medium text-foreground">{application.applicant_dob || '—'}</p>
-                </div>
-                <div className="rounded-xl bg-secondary/50 p-3.5">
-                  <p className="text-[12px] text-muted-foreground">Gender</p>
-                  <p className="mt-0.5 text-[14px] font-medium text-foreground capitalize">{application.applicant_gender || '—'}</p>
-                </div>
-                <div className="rounded-xl bg-secondary/50 p-3.5">
-                  <p className="text-[12px] text-muted-foreground">Marital Status</p>
-                  <p className="mt-0.5 text-[14px] font-medium text-foreground capitalize">{application.applicant_marital_status || '—'}</p>
-                </div>
-                <div className="rounded-xl bg-secondary/50 p-3.5">
-                  <p className="text-[12px] text-muted-foreground">Dependants</p>
-                  <p className="mt-0.5 text-[14px] font-medium text-foreground">{application.applicant_num_dependants ?? '—'}</p>
-                </div>
-                <div className="rounded-xl bg-secondary/50 p-3.5">
-                  <p className="text-[12px] text-muted-foreground">Mobile</p>
-                  <p className="mt-0.5 text-[14px] font-medium text-foreground">{application.applicant_mobile || '—'}</p>
-                </div>
-                <div className="rounded-xl bg-secondary/50 p-3.5">
-                  <p className="text-[12px] text-muted-foreground">Preferred Contact</p>
-                  <p className="mt-0.5 text-[14px] font-medium text-foreground capitalize">{application.preferred_contact_method || '—'}</p>
-                </div>
-                <div className="rounded-xl bg-secondary/50 p-3.5">
-                  <p className="text-[12px] text-muted-foreground">Residency Status</p>
-                  <p className="mt-0.5 text-[14px] font-medium text-foreground">{application.applicant_residency_status || '—'}</p>
-                </div>
-                {application.applicant_visa_number && (
-                  <div className="rounded-xl bg-secondary/50 p-3.5">
-                    <p className="text-[12px] text-muted-foreground">Visa Number</p>
-                    <p className="mt-0.5 text-[14px] font-medium text-foreground">{application.applicant_visa_number}</p>
-                  </div>
-                )}
-                {application.applicant_visa_category && (
-                  <div className="rounded-xl bg-secondary/50 p-3.5">
-                    <p className="text-[12px] text-muted-foreground">Visa Category</p>
-                    <p className="mt-0.5 text-[14px] font-medium text-foreground">{application.applicant_visa_category}</p>
-                  </div>
-                )}
-              </div>
-            </Card>
-
-            {/* Address & Living Situation */}
-            <Card>
-              <h2 className="text-[15px] font-semibold text-foreground mb-5">Address & Living Situation</h2>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="rounded-xl bg-secondary/50 p-3.5 sm:col-span-2">
-                  <p className="text-[12px] text-muted-foreground">Address</p>
-                  <p className="mt-0.5 text-[14px] font-medium text-foreground">
-                    {[application.applicant_address, application.applicant_suburb, application.applicant_state, application.applicant_postcode].filter(Boolean).join(', ') || '—'}
-                  </p>
-                </div>
-                <div className="rounded-xl bg-secondary/50 p-3.5">
-                  <p className="text-[12px] text-muted-foreground">Residential Status</p>
-                  <p className="mt-0.5 text-[14px] font-medium text-foreground capitalize">{application.residential_status || '—'}</p>
-                </div>
-                <div className="rounded-xl bg-secondary/50 p-3.5">
-                  <p className="text-[12px] text-muted-foreground">Time at Address</p>
-                  <p className="mt-0.5 text-[14px] font-medium text-foreground">{application.time_at_address || '—'}</p>
-                </div>
-                <div className="rounded-xl bg-secondary/50 p-3.5">
-                  <p className="text-[12px] text-muted-foreground">Has Partner</p>
-                  <p className="mt-0.5 text-[14px] font-medium text-foreground">{application.has_partner != null ? (application.has_partner ? 'Yes' : 'No') : '—'}</p>
-                </div>
-                <div className="rounded-xl bg-secondary/50 p-3.5">
-                  <p className="text-[12px] text-muted-foreground">Partner Working</p>
-                  <p className="mt-0.5 text-[14px] font-medium text-foreground">{application.partner_working != null ? (application.partner_working ? 'Yes' : 'No') : '—'}</p>
-                </div>
-              </div>
-            </Card>
-
-            {/* Employment */}
-            <Card>
-              <h2 className="text-[15px] font-semibold text-foreground mb-5">Employment</h2>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="rounded-xl bg-secondary/50 p-3.5 sm:col-span-2">
-                  <p className="text-[12px] text-muted-foreground">Employment Type</p>
-                  <p className="mt-0.5 text-[14px] font-medium text-foreground capitalize">{application.employment_category || '—'}</p>
-                </div>
-                <div className="rounded-xl bg-secondary/50 p-3.5">
-                  <p className="text-[12px] text-muted-foreground">Employer</p>
-                  <p className="mt-0.5 text-[14px] font-medium text-foreground">{application.employer_name || '—'}</p>
-                </div>
-                <div className="rounded-xl bg-secondary/50 p-3.5">
-                  <p className="text-[12px] text-muted-foreground">Job Title</p>
-                  <p className="mt-0.5 text-[14px] font-medium text-foreground">{application.job_title || '—'}</p>
-                </div>
-                <div className="rounded-xl bg-secondary/50 p-3.5">
-                  <p className="text-[12px] text-muted-foreground">Industry</p>
-                  <p className="mt-0.5 text-[14px] font-medium text-foreground">{application.employer_industry || '—'}</p>
-                </div>
-                <div className="rounded-xl bg-secondary/50 p-3.5">
-                  <p className="text-[12px] text-muted-foreground">Gross Income</p>
-                  <p className="mt-0.5 text-[14px] font-medium text-foreground">
-                    {application.gross_income != null ? `$${Number(application.gross_income).toLocaleString('en-AU')}${application.income_frequency ? ` / ${application.income_frequency}` : ''}` : '—'}
-                  </p>
-                </div>
-                <div className="rounded-xl bg-secondary/50 p-3.5">
-                  <p className="text-[12px] text-muted-foreground">Business Name</p>
-                  <p className="mt-0.5 text-[14px] font-medium text-foreground">{application.business_name || '—'}</p>
-                </div>
-                <div className="rounded-xl bg-secondary/50 p-3.5">
-                  <p className="text-[12px] text-muted-foreground">Trading Name</p>
-                  <p className="mt-0.5 text-[14px] font-medium text-foreground">{application.trading_name || '—'}</p>
-                </div>
-                <div className="rounded-xl bg-secondary/50 p-3.5">
-                  <p className="text-[12px] text-muted-foreground">ABN</p>
-                  <p className="mt-0.5 text-[14px] font-medium text-foreground">{application.business_abn || '—'}</p>
-                </div>
-                <div className="rounded-xl bg-secondary/50 p-3.5">
-                  <p className="text-[12px] text-muted-foreground">Business Structure</p>
-                  <p className="mt-0.5 text-[14px] font-medium text-foreground">{application.business_structure || '—'}</p>
-                </div>
-                <div className="rounded-xl bg-secondary/50 p-3.5">
-                  <p className="text-[12px] text-muted-foreground">Time Trading</p>
-                  <p className="mt-0.5 text-[14px] font-medium text-foreground">{application.time_trading || '—'}</p>
-                </div>
-                <div className="rounded-xl bg-secondary/50 p-3.5">
-                  <p className="text-[12px] text-muted-foreground">GST Registered</p>
-                  <p className="mt-0.5 text-[14px] font-medium text-foreground">{application.gst_registered != null ? (application.gst_registered ? 'Yes' : 'No') : '—'}</p>
-                </div>
-                <div className="rounded-xl bg-secondary/50 p-3.5">
-                  <p className="text-[12px] text-muted-foreground">Number of Directors</p>
-                  <p className="mt-0.5 text-[14px] font-medium text-foreground">{application.num_directors ?? '—'}</p>
-                </div>
-              </div>
-            </Card>
+            {/* The client's details, read-only: referrers see a client's profile
+                but can't change it — the client fills it in through their link. */}
+            <ProfilesReadOnly applicationId={application.id} invite={application.status === 'draft' ? applicantEmail(application) || null : null} />
 
             {/* Directors (commercial loans, read-only) */}
             {['business', 'business_loan', 'commercial_property', 'equipment_finance'].includes(application.loan_type) && (
@@ -647,25 +505,6 @@ export default function ReferrerApplicationDetail() {
                 <DirectorsSection application={application} onChange={() => {}} />
               </Card>
             )}
-
-            {/* Emergency Contact */}
-            <Card>
-              <h2 className="text-[15px] font-semibold text-foreground mb-5">Emergency Contact</h2>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="rounded-xl bg-secondary/50 p-3.5">
-                  <p className="text-[12px] text-muted-foreground">Name</p>
-                  <p className="mt-0.5 text-[14px] font-medium text-foreground">{application.emergency_contact_name || '—'}</p>
-                </div>
-                <div className="rounded-xl bg-secondary/50 p-3.5">
-                  <p className="text-[12px] text-muted-foreground">Relationship</p>
-                  <p className="mt-0.5 text-[14px] font-medium text-foreground">{application.emergency_contact_relationship || '—'}</p>
-                </div>
-                <div className="rounded-xl bg-secondary/50 p-3.5">
-                  <p className="text-[12px] text-muted-foreground">Phone</p>
-                  <p className="mt-0.5 text-[14px] font-medium text-foreground">{application.emergency_contact_phone || '—'}</p>
-                </div>
-              </div>
-            </Card>
 
             {/* Documents */}
             <Card>
@@ -1071,166 +910,6 @@ export default function ReferrerApplicationDetail() {
                         </div>
                       </div>
 
-                      {sectionVisible('personal') && (<>
-                      <h3 className="text-[13px] font-medium text-muted-foreground">Applicant</h3>
-                      <div className="grid gap-3 sm:grid-cols-4">
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Title</label>
-                          <select {...regEdit('applicant_title')} className="led-input">
-                            <option value="">Select...</option>
-                            {['Mr', 'Mrs', 'Ms', 'Miss', 'Dr'].map((t) => <option key={t} value={t}>{t}</option>)}
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">First Name</label>
-                          <input type="text" className="led-input"
-                            {...regEdit('applicant_first_name', { required: 'Required' })} />
-                          {editErrors.applicant_first_name && <p className="text-[12px] text-destructive mt-1">{editErrors.applicant_first_name.message}</p>}
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Middle Name</label>
-                          <input type="text" className="led-input" {...regEdit('applicant_middle_name')} />
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Last Name</label>
-                          <input type="text" className="led-input"
-                            {...regEdit('applicant_last_name', { required: 'Required' })} />
-                          {editErrors.applicant_last_name && <p className="text-[12px] text-destructive mt-1">{editErrors.applicant_last_name.message}</p>}
-                        </div>
-                      </div>
-                      <div className="grid gap-3 sm:grid-cols-3">
-                        <div>
-                          <DatePicker
-                            label="DOB"
-                            value={watchEdit('applicant_dob') || ''}
-                            onChange={(v) => setValueEdit('applicant_dob', v, { shouldValidate: true })}
-                            className="led-input"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Gender</label>
-                          <select {...regEdit('applicant_gender')} className="led-input">
-                            <option value="">Select...</option>
-                            {['Male', 'Female', 'Other'].map((g) => <option key={g} value={g}>{g}</option>)}
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Marital Status</label>
-                          <select {...regEdit('applicant_marital_status')} className="led-input">
-                            <option value="">Select...</option>
-                            {['Single', 'Married', 'De Facto', 'Separated', 'Divorced', 'Widowed'].map((s) => <option key={s} value={s}>{s}</option>)}
-                          </select>
-                        </div>
-                      </div>
-                      <div className="grid gap-3 sm:grid-cols-2">
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Mobile</label>
-                          <input type="tel" className="led-input" placeholder="04XX XXX XXX" {...regEdit('applicant_mobile')} />
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Email</label>
-                          <input type="email" className="led-input" {...regEdit('applicant_email')} />
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Preferred Contact</label>
-                          <select {...regEdit('preferred_contact_method')} className="led-input">
-                            <option value="">Select...</option>
-                            {['Phone', 'Email', 'SMS'].map((o) => <option key={o} value={o}>{o}</option>)}
-                          </select>
-                        </div>
-                      </div>
-                      </>)}
-
-                      {sectionVisible('identification', 'personal') && (<>
-                      <h3 className="text-[13px] font-medium text-muted-foreground">Identification</h3>
-                      <div className="grid gap-3 sm:grid-cols-2">
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Residency Status</label>
-                          <select {...regEdit('applicant_residency_status')} className="led-input">
-                            <option value="">Select...</option>
-                            {RESIDENCY_STATUSES.map((o) => <option key={o} value={o}>{o}</option>)}
-                          </select>
-                        </div>
-                        {isVisaHolder(watchEdit('applicant_residency_status')) && (<>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Visa Number</label>
-                          <input type="text" className="led-input" {...regEdit('applicant_visa_number')} />
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Visa Category</label>
-                          <select {...regEdit('applicant_visa_category')} className="led-input">
-                            <option value="">Select...</option>
-                            {VISA_CATEGORIES.map((o) => <option key={o} value={o}>{o}</option>)}
-                          </select>
-                        </div>
-                        </>)}
-                        <div>
-                          <DatePicker
-                            label="ID Expiry"
-                            value={watchEdit('id_expiry_date') || ''}
-                            onChange={(v) => setValueEdit('id_expiry_date', v)}
-                            className="led-input"
-                          />
-                        </div>
-                      </div>
-                      </>)}
-
-                      {sectionVisible('living') && (<>
-                      <h3 className="text-[13px] font-medium text-muted-foreground">Address</h3>
-                      <div>
-                        <label className="block text-[12px] text-muted-foreground mb-1">Street Address</label>
-                        <input type="text" className="led-input" {...regEdit('applicant_address')} />
-                      </div>
-                      <div className="grid gap-3 sm:grid-cols-3">
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Suburb</label>
-                          <input type="text" className="led-input" {...regEdit('applicant_suburb')} />
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">State</label>
-                          <select {...regEdit('applicant_state')} className="led-input">
-                            <option value="">Select...</option>
-                            {['NSW', 'VIC', 'QLD', 'WA', 'SA', 'TAS', 'ACT', 'NT'].map((s) => <option key={s} value={s}>{s}</option>)}
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Postcode</label>
-                          <input type="text" className="led-input"
-                            {...regEdit('applicant_postcode', { pattern: { value: /^\d{4}$/, message: 'Invalid postcode' } })} />
-                          {editErrors.applicant_postcode && <p className="text-[12px] text-destructive mt-1">{editErrors.applicant_postcode.message}</p>}
-                        </div>
-                      </div>
-
-                      <div className="grid gap-3 sm:grid-cols-3">
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Residential Status</label>
-                          <select {...regEdit('residential_status')} className="led-input">
-                            <option value="">Select...</option>
-                            {['Owner', 'Renting', 'Living with parents', 'Other'].map((o) => <option key={o} value={o}>{o}</option>)}
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Time at Address</label>
-                          <input type="text" className="led-input" placeholder="e.g. 2 years" {...regEdit('time_at_address')} />
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">No. of Dependants</label>
-                          <input type="number" className="led-input" {...regEdit('applicant_num_dependants')} />
-                        </div>
-                      </div>
-                      <div className="flex flex-wrap gap-6">
-                        <label className="flex items-center gap-2.5 cursor-pointer">
-                          <input type="checkbox" className="h-4 w-4 rounded accent-primary" {...regEdit('has_partner')} />
-                          <span className="text-[13px] font-medium text-foreground">Has a partner</span>
-                        </label>
-                        {watchEdit('has_partner') && (<label className="flex items-center gap-2.5 cursor-pointer">
-                          <input type="checkbox" className="h-4 w-4 rounded accent-primary" {...regEdit('partner_working')} />
-                          <span className="text-[13px] font-medium text-foreground">Partner is working</span>
-                        </label>)}
-                      </div>
-
-                      </>)}
-
                       {sectionVisible('business') && (watchEdit('loan_type') === 'business' || watchEdit('business_name') || watchEdit('business_abn')) && (
                         <>
                           <h3 className="text-[13px] font-medium text-muted-foreground">Business</h3>
@@ -1272,78 +951,6 @@ export default function ReferrerApplicationDetail() {
                         </label></div>
                         </>
                       )}
-
-                      {sectionVisible('employment', 'income') && (<>
-                      <h3 className="text-[13px] font-medium text-muted-foreground">Employment &amp; Income</h3>
-                      <div className="grid gap-3 sm:grid-cols-2">
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Employment Category</label>
-                          <select {...regEdit('employment_category')} className="led-input">
-                            <option value="">Select...</option>
-                            {['Full-time', 'Part-time', 'Casual', 'Self-employed', 'Contract', 'Retired', 'Unemployed'].map((o) => <option key={o} value={o}>{o}</option>)}
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Employer Name</label>
-                          <input type="text" className="led-input" {...regEdit('employer_name')} />
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Industry</label>
-                          <input type="text" className="led-input" {...regEdit('employer_industry')} />
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Job Title</label>
-                          <input type="text" className="led-input" {...regEdit('job_title')} />
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Income Frequency</label>
-                          <select {...regEdit('income_frequency')} className="led-input">
-                            <option value="">Select...</option>
-                            {['Weekly', 'Fortnightly', 'Monthly', 'Annually'].map((o) => <option key={o} value={o}>{o}</option>)}
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Gross Income (AUD)</label>
-                          <input type="number" className="led-input" placeholder="0" {...regEdit('gross_income')} />
-                        </div>
-                      </div>
-                      </>)}
-
-                      {sectionVisible('emergency') && (<>
-                      <h3 className="text-[13px] font-medium text-muted-foreground">Emergency Contact</h3>
-                      <div className="grid gap-3 sm:grid-cols-3">
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Name</label>
-                          <input type="text" className="led-input" {...regEdit('emergency_contact_name')} />
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Relationship</label>
-                          <input type="text" className="led-input" placeholder="e.g. Spouse, Parent" {...regEdit('emergency_contact_relationship')} />
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Phone</label>
-                          <input type="tel" className="led-input" {...regEdit('emergency_contact_phone')} />
-                        </div>
-                      </div>
-                      </>)}
-
-                      {sectionVisible('declarations') && (<>
-                      <h3 className="text-[13px] font-medium text-muted-foreground">Declarations</h3>
-                      <label className="flex items-center gap-2.5 cursor-pointer">
-                          <input type="checkbox" className="h-4 w-4 rounded accent-primary" {...regEdit('previously_declined')} />
-                          <span className="text-[13px] font-medium text-foreground">Previously declined for finance</span>
-                        </label>
-                      {watchEdit('previously_declined') && (
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Change of circumstances</label>
-                          <textarea rows={2} className="led-input" {...regEdit('change_of_circumstances')} />
-                        </div>
-                      )}
-                      <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Signature name</label>
-                          <input type="text" className="led-input" placeholder="Full legal name" {...regEdit('signature_name')} />
-                        </div>
-                      </>)}
 
                       <div>
                         <label className="block text-[13px] font-medium text-muted-foreground mb-2">Notes</label>
@@ -1408,6 +1015,7 @@ export default function ReferrerApplicationDetail() {
                   );
                 })()}
 
+                <ProfilesReadOnly applicationId={application.id} />
               </>
             )}
 

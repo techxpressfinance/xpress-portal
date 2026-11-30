@@ -246,7 +246,7 @@ def send_complete_application_email(
         return
 
     amount = _fmt_amount(amount)
-    app_url = f"{FRONTEND_URL}/applications/new?completeId={application_id}"
+    app_url = f"{FRONTEND_URL}/applications/{application_id}/complete"
     subject = "Complete Your Loan Application - Xpress Finance Portal"
     body = (
         f"Dear {client_name},\n\n"

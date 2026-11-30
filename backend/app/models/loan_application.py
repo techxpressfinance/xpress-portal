@@ -242,6 +242,12 @@ class LoanApplication(TenantScoped, Base):
     # The term and balloon are read from the lender pricing each time.
     settlement_declarations: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
+    # What the applicant's profile said when they signed (JSON, encrypted):
+    # the lender is shown what was signed even if the profile changes later.
+    # Deferred, so loading applications doesn't decrypt it. See
+    # services/contact_profile.snapshot.
+    profile_snapshot: Mapped[Optional[str]] = mapped_column(EncryptedString(), nullable=True, deferred=True)
+    client_signed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     # Broker lock — prevents client from editing the draft
     is_locked: Mapped[bool] = mapped_column(default=False, nullable=False)
 
