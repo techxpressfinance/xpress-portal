@@ -537,17 +537,69 @@ def print_profiles(app_id: str, db: Session = Depends(get_db), _user: User = Dep
     """Each person on the application with the profile the lender should see —
     the copy frozen when they signed, else their profile as it stands (marked
     as such) — and the borrowing entity's profile, for the application PDF."""
-    import json
-
-    from app.models.contact import ContactOrganization, Organization
-    from app.models.organization_address import OrganizationAddress
-    from app.services.organizations import parse_trading_names
-
     app = db.query(LoanApplication).filter(
         LoanApplication.id == app_id, LoanApplication.tenant_id == tenant_id, LoanApplication.deleted_at.is_(None),
     ).first()
     if not app:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found")
+    return _people_and_entity(db, app, tenant_id)
+
+
+# Which profile parts each section the broker can send covers.
+_SECTION_PARTS = {
+    "personal": ("basics", "personal", "residential_status", "addresses", "address_history_note", "landlord"),
+    "employment": ("employments", "employment_history_note", "income"),
+    "expenses": ("expenses",),
+    "financial_position": ("financial_position",),
+    "references": ("references", "accountant"),
+}
+
+
+@client_router.get("/{app_id}/people-profiles")
+def people_profiles(app_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user),
+                    tenant_id: str = Depends(get_tenant_id)):
+    """Read-only profiles of the people (and entity) on an application, for a
+    referrer credited with it. Referrers can't edit a client's profile, and see
+    only the parts covered by the sections the broker sent the client — the
+    same as the client sees; the rest come back empty."""
+    import json
+
+    if user.role not in (UserRole.referrer, UserRole.admin, UserRole.broker):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    app = db.query(LoanApplication).filter(
+        LoanApplication.id == app_id, LoanApplication.tenant_id == tenant_id, LoanApplication.deleted_at.is_(None),
+    ).first()
+    if not app:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found")
+    check_application_access(app, user, db=db)
+    out = _people_and_entity(db, app, tenant_id)
+    if user.role != UserRole.referrer:
+        return out
+    try:
+        chosen = set(json.loads(app.client_sections)) if app.client_sections else None
+    except (TypeError, ValueError):
+        chosen = None
+    if chosen is not None:
+        # Older, finer keys count towards the group they belong to.
+        aliases = {"identification": "personal", "contact": "personal", "living": "personal", "emergency": "personal",
+                   "income": "employment", "assets": "financial_position", "liabilities": "financial_position"}
+        chosen |= {aliases[k] for k in list(chosen) if k in aliases}
+        hidden = {part for section, parts in _SECTION_PARTS.items() if section not in chosen for part in parts}
+        blank = ContactProfileOut().model_dump(mode="json")
+        for person in out["people"]:
+            for part in hidden:
+                person["profile"][part] = blank[part]
+        if "business" not in chosen:
+            out["entity"] = None
+    return out
+
+
+def _people_and_entity(db: Session, app: LoanApplication, tenant_id: str) -> dict:
+    import json
+
+    from app.models.contact import ContactOrganization, Organization
+    from app.models.organization_address import OrganizationAddress
+    from app.services.organizations import parse_trading_names
 
     def as_json(out: dict) -> dict:
         return {k: (v.model_dump(mode="json") if hasattr(v, "model_dump") else v) for k, v in out.items()}

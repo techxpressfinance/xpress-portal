@@ -15,6 +15,7 @@ import {
 import XpressPrintHeader from '../print/XpressPrintHeader';
 import { MoneyInput } from './PersonDetails';
 import { Modal } from './ProfileUi';
+import { useVoice } from '../../lib/profileVoice';
 import type { ContactProfile, FinancialItem, FinancialItemKind, FinancialPosition, Ownership, PayFrequency } from '../../types';
 
 /* A person's statement of financial position — what the lender's form asks
@@ -30,6 +31,7 @@ export default function FinancialPositionSection({ base, personName, profile, on
   const { toast } = useToast();
   const confirm = useConfirm();
   const fp = profile.financial_position;
+  const v = useVoice();
   const [editing, setEditing] = useState<FinancialItem | null>(null);
   const [notes, setNotes] = useState(fp.notes ?? '');
   const [savingNotes, setSavingNotes] = useState(false);
@@ -99,7 +101,7 @@ export default function FinancialPositionSection({ base, personName, profile, on
         <div className="flex flex-wrap items-start justify-between gap-3 px-5 pt-5">
           <div>
             <h3 className="text-lg font-semibold">Statement of financial position</h3>
-            <p className="text-sm text-muted-foreground mt-0.5">Kept on the profile and reused for every loan. Credit cards count at their limit.</p>
+            <p className="text-sm text-muted-foreground mt-0.5">{v('Kept on the profile and reused for every loan. Credit cards count at their limit.', 'Everything you own and owe. It’s saved to your profile, ready for any future loan.')}</p>
           </div>
           <div className="flex gap-2">
             <Button variant="secondary" size="sm" loading={downloading === 'xlsx'} onClick={() => download('xlsx')}>Excel</Button>
@@ -127,7 +129,7 @@ export default function FinancialPositionSection({ base, personName, profile, on
         <div className="grid md:grid-cols-2 gap-x-8 gap-y-6 px-5 py-5">
           <div>
             <div className="mb-1 flex items-baseline justify-between">
-              <h4 className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--led-muted)]">What they own</h4>
+              <h4 className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--led-muted)]">{v('What they own', 'What you own')}</h4>
               <span className="text-[12px] tabular-nums text-muted-foreground">{money(t.assets)}</span>
             </div>
             {own.length === 0
@@ -137,14 +139,14 @@ export default function FinancialPositionSection({ base, personName, profile, on
           </div>
           <div>
             <div className="mb-1 flex items-baseline justify-between">
-              <h4 className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--led-muted)]">What they owe</h4>
+              <h4 className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--led-muted)]">{v('What they owe', 'What you owe')}</h4>
               <span className="text-[12px] tabular-nums text-muted-foreground">{money(t.debts)}</span>
             </div>
             {owe.length === 0
               ? <p className="py-3 text-sm text-muted-foreground border-y border-border/70">Nothing yet.</p>
               : <ul className="divide-y divide-border/70 border-y border-border/70">{owe.map((line) => <OweRow key={line.key} line={line} duplicateOf={possibleDuplicate(line.item, fp.items)} onOpen={() => setEditing(line.item)} />)}</ul>}
             <AddChips kinds={OWE_KINDS} onAdd={startNew} />
-            <p className="mt-2 text-[12px] text-muted-foreground">Mortgages and car loans go on the property or vehicle — they show here by themselves.</p>
+            <p className="mt-2 text-[12px] text-muted-foreground">{v('Mortgages and car loans go on the property or vehicle — they show here by themselves.', 'Add a mortgage or car loan on the property or car itself — it then shows here automatically.')}</p>
           </div>
         </div>
 
@@ -154,7 +156,7 @@ export default function FinancialPositionSection({ base, personName, profile, on
             className="led-input min-h-[72px] w-full py-2 text-[14px]"
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
-            placeholder="Anything the lender should know about their position"
+            placeholder={v('Anything the lender should know about their position', 'Anything you’d like the lender to know')}
           />
           {notes !== (fp.notes ?? '') && (
             <div className="mt-2 flex justify-end gap-2">
@@ -269,7 +271,7 @@ function OweRow({ line, duplicateOf, onOpen }: { line: OweLine; duplicateOf: Fin
 
 const LOAN_HINTS: Partial<Record<FinancialItemKind, string>> = {
   personal_loan: 'Unsecured personal loans only. A loan on a car goes on the vehicle; a mortgage goes on the property.',
-  asset_loan: 'Car, truck or equipment finance in a business name. A car loan in their own name goes on the vehicle instead.',
+  asset_loan: 'Car, truck or equipment finance in a business name. A car loan in a personal name goes on the vehicle instead.',
   business_loan: 'Business loans and anything else owed (tax debt, buy-now-pay-later…). Mortgages go on the property.',
 };
 

@@ -611,7 +611,7 @@ function profileHasData(p: ContactProfile): boolean {
 
 const span = (from: string | null, to: string | null) => describePeriod({ from_month: from, to_month: to });
 
-function PersonProfilePrint({ person }: { person: PrintProfiles['people'][number] }) {
+export function PersonProfilePrint({ person }: { person: PrintProfiles['people'][number] }) {
   const p = person.profile;
   const b = p.basics;
   const name = [b.first_name, b.middle_name, b.last_name].filter(Boolean).join(' ');
@@ -774,7 +774,7 @@ function PersonProfilePrint({ person }: { person: PrintProfiles['people'][number
   );
 }
 
-function EntityProfilePrint({ entity: e }: { entity: NonNullable<PrintProfiles['entity']> }) {
+export function EntityProfilePrint({ entity: e }: { entity: NonNullable<PrintProfiles['entity']> }) {
   const type = (e.entity_type && ENTITY_TYPE_CONFIG[e.entity_type as keyof typeof ENTITY_TYPE_CONFIG]?.label) || e.abr_entity_type_name;
   const a = e.accountant;
   return (

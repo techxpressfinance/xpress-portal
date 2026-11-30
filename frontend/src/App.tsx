@@ -51,7 +51,7 @@ const ReferrerBusinessDetails = lazy(() => import('./pages/referrer/BusinessDeta
 const ApplicationDetail = lazy(() => import('./pages/client/ApplicationDetail'));
 const Applications = lazy(() => import('./pages/client/Applications'));
 const ClientDashboard = lazy(() => import('./pages/client/Dashboard'));
-const NewApplication = lazy(() => import('./pages/client/NewApplication'));
+const StartApplication = lazy(() => import('./pages/client/StartApplication'));
 const CompleteApplicationPage = lazy(() => import('./pages/client/CompleteApplication'));
 const Profile = lazy(() => import('./pages/client/Profile'));
 const AdminMessages = lazy(() => import('./pages/admin/Messages'));
@@ -127,7 +127,15 @@ export default function App() {
                 path="/applications/new"
                 element={
                   <ProtectedRoute roles={['client']}>
-                    <NewApplication />
+                    <StartApplication />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/applications/:id/loan"
+                element={
+                  <ProtectedRoute roles={['client']}>
+                    <StartApplication />
                   </ProtectedRoute>
                 }
               />

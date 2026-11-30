@@ -840,7 +840,9 @@ export default function AddLead({ basePath = '/referrer/applications', title = '
    * only the headline fields, so a broker who closed the tab lost the entire
    * detail form. One builder means the two can no longer drift apart.
    */
-  const buildExtraPayload = useCallback(({ autosave = false }: { autosave?: boolean } = {}): Record<string, unknown> => (isSelfManaged ? {
+  // Only staff (cloning) type a person's details here. Referrers can't edit a
+  // client's profile — the client fills it in themselves through their link.
+  const buildExtraPayload = useCallback(({ autosave = false }: { autosave?: boolean } = {}): Record<string, unknown> => (showFullDetails ? {
     applicant_title: extra.applicant_title || null,
     applicant_middle_name: extra.applicant_middle_name || null,
     applicant_dob: extra.applicant_dob || null,
@@ -1614,7 +1616,7 @@ export default function AddLead({ basePath = '/referrer/applications', title = '
           <input type="radio" name="engagement" value="self_managed" checked={engagementModel === 'self_managed'} onChange={() => { setEngagementModel('self_managed'); setEngagementError(''); }} className="mt-0.5 accent-primary shrink-0" />
           <div>
             <p className="text-[14px] font-medium text-foreground">I will engage with the client</p>
-            <p className="text-[12px] text-muted-foreground mt-0.5">You'll fill in all the details on the client's behalf.</p>
+            <p className="text-[12px] text-muted-foreground mt-0.5">You look after the client. They fill in their own details through a secure link, and you can see them once they have.</p>
           </div>
         </label>
         {engagementError && <p className="text-[12px] text-destructive">{engagementError}</p>}
@@ -1623,7 +1625,7 @@ export default function AddLead({ basePath = '/referrer/applications', title = '
       {/* Everything the applicant is, in one run: who they are, how to reach
           them, and the entity they borrow through. Split across the form it read
           as unrelated cards with the loan wedged between them. */}
-      {isSelfManaged && (
+      {showFullDetails && (
         <>
           {/* Applicant Identity */}
           <Card className="space-y-4">
@@ -2334,8 +2336,8 @@ export default function AddLead({ basePath = '/referrer/applications', title = '
         </div>
       </Card>
 
-      {/* ── Self-managed: full client detail sections ─────────────────────── */}
-      {isSelfManaged && (
+      {/* ── Full client detail sections — staff (cloning) only ─────────────── */}
+      {showFullDetails && (
         <>
           {/* Employment & Income */}
           <Card className="space-y-4">

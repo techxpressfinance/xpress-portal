@@ -9,6 +9,7 @@ import {
 } from '../../lib/addressHistory';
 import { Modal, PanelLink, ProfilePanel, StatusChip } from './ProfileUi';
 import { EMPLOYMENT_LABELS, RESIDENTIAL_LABELS } from '../../lib/personProfile';
+import { useVoice } from '../../lib/profileVoice';
 import type {
   AddressPeriod, ContactProfile, EmploymentPeriod, HistorySuggestions, ResidentialStatus,
 } from '../../types';
@@ -67,6 +68,7 @@ export function PersonAddressPanel({ base, profile, legacyAddress, onSaved }: {
 }) {
   const [editing, setEditing] = useState(false);
   const rows = profile.addresses.length ? profile.addresses : legacyAddress ? [legacyAddress] : [];
+  const v = useVoice();
   const status = historyStatus(profile.addresses, null, profile.address_history_note);
   return (
     <ProfilePanel
@@ -78,7 +80,7 @@ export function PersonAddressPanel({ base, profile, legacyAddress, onSaved }: {
         <p className="mb-3 text-[12px] text-muted-foreground">Living situation: <span className="text-foreground">{RESIDENTIAL_LABELS[profile.residential_status]}</span></p>
       )}
       {rows.length === 0 ? (
-        <p className="text-sm text-muted-foreground">No address yet. Record every address back to {formatMonth(status.required)}.</p>
+        <p className="text-sm text-muted-foreground">{v(`No address yet. Record every address back to ${formatMonth(status.required)}.`, `Add every address you’ve lived at since ${formatMonth(status.required)}.`)}</p>
       ) : (
         <Timeline rows={rows.map((a, i) => ({ key: a.id ?? String(i), title: addressLine(a), period: a, current: !a.to_month }))} />
       )}
@@ -104,6 +106,7 @@ export function PersonEmploymentPanel({ base, profile, onSaved }: {
 }) {
   const [editing, setEditing] = useState(false);
   const rows = profile.employments;
+  const v = useVoice();
   const status = historyStatus(rows, null, profile.employment_history_note);
   return (
     <ProfilePanel
@@ -112,7 +115,7 @@ export function PersonEmploymentPanel({ base, profile, onSaved }: {
       action={<PanelLink onClick={() => setEditing(true)}>{rows.length ? 'Edit' : '+ Add'}</PanelLink>}
     >
       {rows.length === 0 ? (
-        <p className="text-sm text-muted-foreground">No employment yet. Record every job back to {formatMonth(status.required)}.</p>
+        <p className="text-sm text-muted-foreground">{v(`No employment yet. Record every job back to ${formatMonth(status.required)}.`, `Add every job you’ve had since ${formatMonth(status.required)}.`)}</p>
       ) : (
         <Timeline rows={rows.map((e, i) => ({
           key: e.id ?? String(i),
@@ -188,6 +191,7 @@ function HistoryModal({ kind, base, profile, initial, onClose, onSaved }: {
   const isAddress = kind === 'address';
   // A no-login link edits one profile and shouldn't read the person's other files.
   const canSuggest = !base.startsWith('/public/');
+  const v = useVoice();
   const [drafts, setDrafts] = useState<Draft[]>(() => initial.length ? initial.map(toDraft) : [blank(true)]);
   const [note, setNote] = useState((isAddress ? profile.address_history_note : profile.employment_history_note) ?? '');
   const [residential, setResidential] = useState<ResidentialStatus | ''>(profile.residential_status ?? '');
@@ -303,14 +307,14 @@ function HistoryModal({ kind, base, profile, initial, onClose, onSaved }: {
       {canSuggest && <div className="mb-4 rounded-xl border border-dashed border-border px-4 py-3">
         {!suggestions ? (
           <div className="flex items-center justify-between gap-3 text-[13px]">
-            <span className="text-muted-foreground">Start from what they gave on their applications.</span>
-            <Button variant="secondary" size="sm" loading={loadingSuggestions} onClick={loadSuggestions}>From their applications</Button>
+            <span className="text-muted-foreground">{v('Start from what they gave on their applications.', 'Start from what you gave on earlier applications.')}</span>
+            <Button variant="secondary" size="sm" loading={loadingSuggestions} onClick={loadSuggestions}>{v('From their applications', 'From earlier applications')}</Button>
           </div>
         ) : offered.length === 0 ? (
-          <p className="text-[13px] text-muted-foreground">Nothing new on their applications.</p>
+          <p className="text-[13px] text-muted-foreground">{v('Nothing new on their applications.', 'Nothing new from earlier applications.')}</p>
         ) : (
           <div className="space-y-2">
-            <p className="text-[12px] font-medium text-muted-foreground">From their applications — add, then fill in the dates</p>
+            <p className="text-[12px] font-medium text-muted-foreground">{v('From their applications', 'From your earlier applications')} — add, then fill in the dates</p>
             {offered.map((s, i) => (
               <div key={i} className="flex items-center justify-between gap-3 text-[13px]">
                 <div className="min-w-0">

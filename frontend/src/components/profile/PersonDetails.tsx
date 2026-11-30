@@ -6,6 +6,7 @@ import { getErrorMessage } from '../../lib/utils';
 import { FREQUENCY_LABELS, money, monthly } from '../../lib/financialPosition';
 import { EXPENSE_GROUPS, expensesTotal, groupTotal } from '../../lib/expenses';
 import { GENDER_LABELS, MARITAL_LABELS } from '../../lib/personProfile';
+import { useVoice } from '../../lib/profileVoice';
 import { formatDate } from '../../lib/utils';
 import { Modal, PanelLink, ProfilePanel, StatusChip } from './ProfileUi';
 import type {
@@ -89,6 +90,7 @@ const blankRef = (): PersonalReference => ({ name: '', address: null, phone: nul
 
 export function ReferencesPanel({ base, profile, onSaved }: { base: string; profile: ContactProfile; onSaved: (p: ContactProfile) => void }) {
   const [editing, setEditing] = useState(false);
+  const v = useVoice();
   const refs = profile.references.items.filter((r) => r.name.trim());
   return (
     <ProfilePanel
@@ -97,7 +99,7 @@ export function ReferencesPanel({ base, profile, onSaved }: { base: string; prof
       action={<PanelLink onClick={() => setEditing(true)}>{refs.length ? 'Edit' : '+ Add'}</PanelLink>}
     >
       {refs.length === 0 ? (
-        <p className="text-sm text-muted-foreground">Two people not living with them — name, address, number and relationship.</p>
+        <p className="text-sm text-muted-foreground">{v('Two people not living with them — name, address, number and relationship.', 'Two people who know you and don’t live with you — name, address, number and relationship.')}</p>
       ) : (
         <ul className="space-y-3">
           {refs.map((r, i) => (
@@ -117,10 +119,11 @@ function ReferencesModal({ base, profile, onSaved, onClose }: { base: string; pr
   const existing = profile.references.items;
   const [items, setItems] = useState<PersonalReference[]>(() => [...existing, ...[blankRef(), blankRef()]].slice(0, Math.max(2, existing.length)));
   const { save, saving } = useSaveSection(base, onSaved);
+  const v = useVoice();
   const set = (i: number, patch: Partial<PersonalReference>) => setItems((xs) => xs.map((x, j) => (j === i ? { ...x, ...patch } : x)));
   return (
     <Modal title="Personal references" onClose={onClose} wide>
-      <p className="mb-4 text-[13px] text-muted-foreground">Two people who don&rsquo;t live with them. Not mandatory, but needed for compliance.</p>
+      <p className="mb-4 text-[13px] text-muted-foreground">{v('Two people who don’t live with them. Not mandatory, but needed for compliance.', 'Two people who know you and don’t live with you. If you can, please add both.')}</p>
       <div className="grid gap-4 md:grid-cols-2">
         {items.map((r, i) => (
           <div key={i} className="rounded-xl border border-border p-4 space-y-3">
@@ -154,6 +157,7 @@ export function LandlordPanel({ base, profile, currentAddress, onSaved }: {
 }) {
   const [editing, setEditing] = useState(false);
   const l = profile.landlord;
+  const v = useVoice();
   const has = !!(l.agency_or_owner || l.contact_name || l.phone || l.rent_amount != null);
   const rentPerMonth = monthly(l.rent_amount, l.rent_frequency);
   return (
@@ -176,7 +180,7 @@ export function LandlordPanel({ base, profile, currentAddress, onSaved }: {
           )}
         </dl>
       ) : (
-        <p className="text-sm text-muted-foreground">They rent — record the real estate agent or owner and the rent.</p>
+        <p className="text-sm text-muted-foreground">{v('They rent — record the real estate agent or owner and the rent.', 'You rent — add your real estate agent or landlord, and the rent.')}</p>
       )}
       {editing && <LandlordModal base={base} landlord={l} currentAddress={currentAddress} onSaved={onSaved} onClose={() => setEditing(false)} />}
     </ProfilePanel>
@@ -220,6 +224,7 @@ function LandlordModal({ base, landlord, currentAddress, onSaved, onClose }: {
 export function PersonAccountantPanel({ base, profile, onSaved }: { base: string; profile: ContactProfile; onSaved: (p: ContactProfile) => void }) {
   const [editing, setEditing] = useState(false);
   const a = profile.accountant;
+  const v = useVoice();
   const has = !!(a.name || a.firm || a.phone || a.email);
   return (
     <ProfilePanel
@@ -234,7 +239,7 @@ export function PersonAccountantPanel({ base, profile, onSaved }: { base: string
           {a.email && <Row label="Email"><a className="hover:underline break-all" href={`mailto:${a.email}`}>{a.email}</a></Row>}
         </dl>
       ) : (
-        <p className="text-sm text-muted-foreground">No accountant recorded yet.</p>
+        <p className="text-sm text-muted-foreground">{v('No accountant recorded yet.', 'Add your accountant if you have one.')}</p>
       )}
       {editing && <AccountantModal base={base} accountant={a} onSaved={onSaved} onClose={() => setEditing(false)} />}
     </ProfilePanel>
@@ -275,6 +280,7 @@ const INCOME_ROWS: { key: keyof PersonIncome; label: string; detail?: keyof Pers
 export function IncomePanel({ base, profile, onSaved }: { base: string; profile: ContactProfile; onSaved: (p: ContactProfile) => void }) {
   const [editing, setEditing] = useState(false);
   const inc = profile.income;
+  const v = useVoice();
   const recorded = INCOME_ROWS.filter((r) => inc[r.key] != null);
   const total = recorded.reduce((n, r) => n + ((inc[r.key] as number | null) ?? 0), 0);
   return (
@@ -284,7 +290,7 @@ export function IncomePanel({ base, profile, onSaved }: { base: string; profile:
       action={<PanelLink onClick={() => setEditing(true)}>{recorded.length ? 'Edit' : '+ Add'}</PanelLink>}
     >
       {recorded.length === 0 ? (
-        <p className="text-sm text-muted-foreground">Net monthly income — their job, any business on the side, their spouse&rsquo;s and anything else.</p>
+        <p className="text-sm text-muted-foreground">{v('Net monthly income — their job, any business on the side, their spouse’s and anything else.', 'What you earn each month after tax — your job, any business on the side, your partner’s income and anything else.')}</p>
       ) : (
         <dl className="space-y-2">
           {recorded.map((r) => (

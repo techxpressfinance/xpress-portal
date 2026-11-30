@@ -54,7 +54,7 @@ import { migrateQuoteParams, optionTermMonths, termLabel } from '../../lib/quote
 import type { ActivityLog, ApplicationNote, BrokerGroup, DeclineReason, ClientAlert, ClientMessage, Contact, DocType, Document, DocumentRequest, EntitySearchResult, Lender, LenderSubmission, LenderSubmissionStatus, LoanApplication, LoanType, QuoteSheet, ReferredBy, ReferrerChange, ReferrerInfo, User, PrintProfiles } from '../../types';
 import { ACTION_ICON_CONFIG, ACTION_LABELS } from '../../lib/constants';
 import { describeActivity } from '../../lib/activityLog';
-import { RESIDENCY_STATUSES, VISA_CATEGORIES, isVisaHolder } from '../../lib/residency';
+import { isVisaHolder } from '../../lib/residency';
 import ActivityChanges from '../../components/ActivityChanges';
 import ApprovalClearWarning from '../../components/ApprovalClearWarning';
 import { SUBMISSION_STATUS_BADGE } from '../../lib/constants';
@@ -2297,32 +2297,8 @@ export default function ReviewApplication() {
                         </div>
                       </div>
 
-                      {/* Address */}
-                      <h3 className="text-[13px] font-medium text-muted-foreground">Address</h3>
-                      <div>
-                        <label className="block text-[12px] text-muted-foreground mb-1">Street Address</label>
-                        <input type="text" className="led-input" {...regEdit('applicant_address')} />
-                      </div>
-                      <div className="grid gap-3 sm:grid-cols-3">
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Suburb</label>
-                          <input type="text" className="led-input" {...regEdit('applicant_suburb')} />
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">State</label>
-                          <select {...regEdit('applicant_state')} className="led-input">
-                            <option value="">Select...</option>
-                            {['NSW', 'VIC', 'QLD', 'WA', 'SA', 'TAS', 'ACT', 'NT'].map((s) => <option key={s} value={s}>{s}</option>)}
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Postcode</label>
-                          <input type="text" className="led-input"
-                            {...regEdit('applicant_postcode', { pattern: { value: /^\d{4}$/, message: 'Invalid postcode' } })} />
-                          {editErrors.applicant_postcode && <p className="text-[12px] text-destructive mt-1">{editErrors.applicant_postcode.message}</p>}
-                        </div>
-                      </div>
-
+                      {/* Address, ID, living situation and employment are on each person's
+                          profile (Profiles, above) — edit them there. */}
                       {/* Contact */}
                       <h3 className="text-[13px] font-medium text-muted-foreground">Contact</h3>
                       <div className="grid gap-3 sm:grid-cols-3">
@@ -2340,128 +2316,6 @@ export default function ReviewApplication() {
                             <option value="">Select...</option>
                             {['Email', 'Phone', 'Mobile'].map((m) => <option key={m} value={m}>{m}</option>)}
                           </select>
-                        </div>
-                      </div>
-
-                      {/* ID & Residency */}
-                      <h3 className="text-[13px] font-medium text-muted-foreground">ID & Residency</h3>
-                      <div className="grid gap-3 sm:grid-cols-3">
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">ID Type</label>
-                          <select {...regEdit('id_type')} className="led-input">
-                            <option value="license">Driver Licence</option>
-                            <option value="passport">Passport</option>
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">ID Number</label>
-                          <input type="text" className="led-input" {...regEdit('id_number')} placeholder={watchEdit('id_type') === 'passport' ? 'PA1234567' : '12345678'} />
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">{watchEdit('id_type') === 'passport' ? 'Issuing Country' : 'Issuing State'}</label>
-                          <input type="text" className="led-input" {...regEdit('id_issuing_state_country')} placeholder={watchEdit('id_type') === 'passport' ? 'Australia' : 'NSW'} />
-                        </div>
-                      </div>
-                      <div className="grid gap-3 sm:grid-cols-2">
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">ID Expiry Date</label>
-                          <DatePicker
-                            label="ID Expiry"
-                            value={watchEdit('id_expiry_date') || ''}
-                            onChange={(v) => setValueEdit('id_expiry_date', v, { shouldValidate: true })}
-                            className="led-input"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Residency Status</label>
-                          <select {...regEdit('applicant_residency_status')} className="led-input">
-                            <option value="">Select...</option>
-                            {RESIDENCY_STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
-                          </select>
-                        </div>
-                        {isVisaHolder(watchEdit('applicant_residency_status')) && (<>
-                          <div>
-                            <label className="block text-[12px] text-muted-foreground mb-1">Visa Number</label>
-                            <input type="text" placeholder="e.g. 1234567890" className="led-input" {...regEdit('applicant_visa_number')} />
-                          </div>
-                          <div>
-                            <label className="block text-[12px] text-muted-foreground mb-1">Visa Category</label>
-                            <select {...regEdit('applicant_visa_category')} className="led-input">
-                              <option value="">Select...</option>
-                              {VISA_CATEGORIES.map((v) => <option key={v} value={v}>{v}</option>)}
-                            </select>
-                          </div>
-                        </>)}
-                      </div>
-
-                      {/* Living Situation */}
-                      <h3 className="text-[13px] font-medium text-muted-foreground">Living Situation</h3>
-                      <div className="grid gap-3 sm:grid-cols-3">
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Residential Status</label>
-                          <select {...regEdit('residential_status')} className="led-input">
-                            <option value="">Select...</option>
-                            {['Renting', 'Owning', 'Mortgage', 'Living with Family', 'Other'].map((s) => <option key={s} value={s}>{s}</option>)}
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Time at Address</label>
-                          <input type="text" placeholder="e.g. 2 years" className="led-input" {...regEdit('time_at_address')} />
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Dependants</label>
-                          <input type="number" min="0" className="led-input" {...regEdit('applicant_num_dependants')} />
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Has Partner</label>
-                          <select {...regEdit('has_partner')} className="led-input">
-                            <option value="">Select...</option>
-                            <option value="true">Yes</option>
-                            <option value="false">No</option>
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Partner Working</label>
-                          <select {...regEdit('partner_working')} className="led-input">
-                            <option value="">Select...</option>
-                            <option value="true">Yes</option>
-                            <option value="false">No</option>
-                          </select>
-                        </div>
-                      </div>
-
-                      {/* Employment */}
-                      <h3 className="text-[13px] font-medium text-muted-foreground">Employment</h3>
-                      <div className="grid gap-3 sm:grid-cols-3">
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Employment Category</label>
-                          <select {...regEdit('employment_category')} className="led-input">
-                            <option value="">Select...</option>
-                            {['Full Time', 'Part Time', 'Casual', 'Self Employed', 'Contractor', 'Unemployed', 'Retired', 'Other'].map((c) => <option key={c} value={c}>{c}</option>)}
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Employer Name</label>
-                          <input type="text" className="led-input" {...regEdit('employer_name')} />
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Industry</label>
-                          <input type="text" className="led-input" {...regEdit('employer_industry')} />
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Job Title</label>
-                          <input type="text" className="led-input" {...regEdit('job_title')} />
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Income Frequency</label>
-                          <select {...regEdit('income_frequency')} className="led-input">
-                            <option value="">Select...</option>
-                            {['Weekly', 'Fortnightly', 'Monthly', 'Annually'].map((f) => <option key={f} value={f}>{f}</option>)}
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Gross Income ($)</label>
-                          <input type="number" min="0" step="0.01" className="led-input" {...regEdit('gross_income')} />
                         </div>
                       </div>
 
@@ -2572,23 +2426,6 @@ export default function ReviewApplication() {
                         <div>
                           <label className="block text-[12px] text-muted-foreground mb-1">Signature Name</label>
                           <input type="text" className="led-input" {...regEdit('signature_name')} />
-                        </div>
-                      </div>
-
-                      {/* Emergency Contact */}
-                      <h3 className="text-[13px] font-medium text-muted-foreground">Emergency Contact</h3>
-                      <div className="grid gap-3 sm:grid-cols-3">
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Name</label>
-                          <input type="text" className="led-input" {...regEdit('emergency_contact_name')} />
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Relationship</label>
-                          <input type="text" className="led-input" {...regEdit('emergency_contact_relationship')} />
-                        </div>
-                        <div>
-                          <label className="block text-[12px] text-muted-foreground mb-1">Phone</label>
-                          <input type="text" className="led-input" {...regEdit('emergency_contact_phone')} />
                         </div>
                       </div>
 

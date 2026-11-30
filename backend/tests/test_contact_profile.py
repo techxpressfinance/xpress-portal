@@ -456,3 +456,38 @@ def test_print_profiles_prefer_the_signed_copy():
         tc.put(f"/api/contacts/{t['contact']}/profile/income", json={"payg_net": 9999}, headers=t["broker"])
         me = tc.get(url, headers=t["broker"]).json()["people"][0]
         assert me["source"] == "signed" and me["signed_at"] and me["profile"]["income"]["payg_net"] == 4000
+
+
+def test_referrer_sees_profiles_read_only_within_sent_sections():
+    import json as _json
+
+    t = _client_app()
+    db = SessionLocal()
+    a = db.get(LoanApplication, t["app"])
+    ref = User(email=f"r-{uuid.uuid4().hex[:6]}@example.com", password_hash=hash_password("Passw0rdOK"), full_name="Ref",
+               role=UserRole.referrer, tenant_id=a.tenant_id, email_verified=True)
+    other_ref = User(email=f"r2-{uuid.uuid4().hex[:6]}@example.com", password_hash=hash_password("Passw0rdOK"), full_name="Other",
+                     role=UserRole.referrer, tenant_id=a.tenant_id, email_verified=True)
+    db.add_all([ref, other_ref])
+    db.flush()
+    a.referrer_id = ref.id
+    a.client_sections = _json.dumps(["personal", "financial_position"])
+    db.commit()
+    slug = t["slug"]
+    h = lambda u: {"Authorization": f"Bearer {create_access_token(u.id, u.role.value, a.tenant_id)}", "X-Tenant-Slug": slug}  # noqa: E731
+    hr, ho = h(ref), h(other_ref)
+    db.close()
+    with TestClient(app) as tc:
+        tc.put(f"/api/contacts/{t['contact']}/profile/income", json={"payg_net": 4000}, headers=t["broker"])
+        tc.put(f"/api/contacts/{t['contact']}/profile/financial_position", json={"items": [{"id": "1", "kind": "cash", "value": 900}]},
+               headers=t["broker"])
+        url = f"/api/applications/{t['app']}/people-profiles"
+        assert tc.get(url, headers=ho).status_code == 403  # not their application
+        assert tc.get(url, headers=t["client"]).status_code == 403
+        me = tc.get(url, headers=hr).json()["people"][0]["profile"]
+        assert me["financial_position"]["items"][0]["value"] == 900  # sent → visible
+        assert me["income"]["payg_net"] is None  # employment & income not sent → blank
+        assert me["basics"]["first_name"] == "Casey"
+        # Referrers can't edit a profile by any route.
+        assert tc.put(f"/api/contacts/{t['contact']}/profile/income", json={}, headers=hr).status_code == 403
+        assert tc.put(f"/api/applications/{t['app']}/my-profile/profile/income", json={}, headers=hr).status_code == 403

@@ -256,7 +256,7 @@ export default function ApplicationDetail() {
           </div>
           <div className="flex items-center gap-2">
             {application.status === 'draft' && !application.is_locked && (
-              <Button variant="secondary" size="sm" onClick={() => navigate(`/applications/new?completeId=${id}`)}>
+              <Button variant="secondary" size="sm" onClick={() => navigate(`/applications/${id}/loan`)}>
                 <svg className="h-3.5 w-3.5 mr-1.5" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="m16.862 4.487 1.687-1.688a1.875 1.875 0 1 1 2.652 2.652L10.582 16.07a4.5 4.5 0 0 1-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 0 1 1.13-1.897l8.932-8.931Zm0 0L19.5 7.125" /></svg>
                 Edit loan details
               </Button>

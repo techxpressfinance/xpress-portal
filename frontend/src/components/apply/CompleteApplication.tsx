@@ -12,6 +12,7 @@ import {
   ExpensesPanel, IncomePanel, LandlordPanel, PersonAccountantPanel, PersonalDetailsPanel, ReferencesPanel,
 } from '../profile/PersonDetails';
 import FinancialPositionSection from '../profile/FinancialPositionSection';
+import { ProfileVoiceContext } from '../../lib/profileVoice';
 import type { ContactProfile } from '../../types';
 
 /* The applicant's (or a director's) form: their own profile, section by
@@ -171,6 +172,7 @@ export default function CompleteApplication({ base, info, extra, onSigned }: {
   );
 
   return (
+    <ProfileVoiceContext.Provider value="self">
     <div className="space-y-6">
       <Card>
         <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--led-muted)]">{info.applicantLabel}</p>
@@ -248,5 +250,6 @@ export default function CompleteApplication({ base, info, extra, onSigned }: {
         )}
       </Card>
     </div>
+    </ProfileVoiceContext.Provider>
   );
 }
