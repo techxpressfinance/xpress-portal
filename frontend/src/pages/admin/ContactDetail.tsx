@@ -38,7 +38,6 @@ interface EditForm {
   phone: string;
   date_of_birth: string;
   drivers_license_number: string;
-  notes: string;
 }
 
 function EditContactModal({ contact, onClose, onSaved }: {
@@ -57,7 +56,6 @@ function EditContactModal({ contact, onClose, onSaved }: {
     phone: contact.phone ?? '',
     date_of_birth: contact.date_of_birth ?? '',
     drivers_license_number: contact.drivers_license_number ?? '',
-    notes: contact.notes ?? '',
   });
   // One email, one client — a changed email is checked as it's typed.
   const emailChanged = form.email.trim().toLowerCase() !== (contact.email ?? '').trim().toLowerCase();
@@ -154,15 +152,6 @@ function EditContactModal({ contact, onClose, onSaved }: {
           </div>
 
           <p className="text-[12px] text-muted-foreground">Their address and its history are edited from the Address history panel.</p>
-
-          <div>
-            <label className={LABEL}>Notes</label>
-            <textarea
-              className="led-input w-full min-h-[80px] resize-y text-sm"
-              placeholder="Internal notes..."
-              {...field('notes')}
-            />
-          </div>
 
           <div className="flex gap-3 justify-end pt-2">
             <Button type="button" variant="secondary" size="md" onClick={onClose} disabled={saving}>Cancel</Button>
@@ -843,6 +832,72 @@ function LendingEntryModal({ contactId, entry, onClose, onSaved }: {
   );
 }
 
+/** The contact's internal notes, shown on the page and edited in place.
+ *  Staff-only: this page is never shown to clients or referrers. */
+function ContactNotesCard({ contactId, notes, onSaved }: {
+  contactId: string;
+  notes: string | null;
+  onSaved: (notes: string | null) => void;
+}) {
+  const { toast } = useToast();
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(notes ?? '');
+  const [saving, setSaving] = useState(false);
+
+  const startEdit = () => { setDraft(notes ?? ''); setEditing(true); };
+
+  const save = async () => {
+    const value = draft.trim() || null;
+    if (value === (notes?.trim() || null)) { setEditing(false); return; }
+    setSaving(true);
+    try {
+      const { data } = await api.patch<ContactDetailType>(`/contacts/${contactId}`, { notes: value });
+      onSaved(data.notes ?? null);
+      setEditing(false);
+      toast('Notes saved', 'success');
+    } catch (err) {
+      toast(getErrorMessage(err, 'Could not save notes'), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Card>
+      <div className="flex items-center justify-between mb-3">
+        <h3 className="text-lg font-semibold">Notes</h3>
+        {!editing && (
+          <Button variant="ghost" size="sm" onClick={startEdit}>{notes?.trim() ? 'Edit' : '+ Add'}</Button>
+        )}
+      </div>
+      {editing ? (
+        <div className="space-y-3">
+          <textarea
+            className="led-input w-full min-h-[140px] resize-y text-sm"
+            placeholder="Internal notes about this client — only the team sees these."
+            value={draft}
+            onChange={e => setDraft(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'Escape') setEditing(false);
+              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void save(); }
+            }}
+            autoFocus
+            disabled={saving}
+          />
+          <div className="flex gap-2 justify-end">
+            <Button variant="secondary" size="sm" onClick={() => setEditing(false)} disabled={saving}>Cancel</Button>
+            <Button size="sm" onClick={save} loading={saving}>Save notes</Button>
+          </div>
+        </div>
+      ) : notes?.trim() ? (
+        <p className="text-sm whitespace-pre-wrap break-words">{notes}</p>
+      ) : (
+        <p className="text-sm text-muted-foreground">No notes yet. Only the team sees these.</p>
+      )}
+    </Card>
+  );
+}
+
 export default function ContactDetail() {
   const { id } = useParams<{ id: string }>();
   const { toast } = useToast();
@@ -949,7 +1004,7 @@ export default function ContactDetail() {
       }}>Keep as separate person</Button></Card>}
       {startingApplication && <StartContactApplication contactId={contact.id} onClose={() => setStartingApplication(false)} />}
       <nav className="flex flex-wrap gap-5 border-b border-border pb-3 text-sm" aria-label="Profile sections">
-        <a href="#overview" className="hover:text-primary">Overview</a><a href="#financial-position" className="hover:text-primary">Financial position</a><a href="#lending-history" className="hover:text-primary">Lending history</a><a href="#referrers" className="hover:text-primary">Referrers</a><a href="#entities" className="hover:text-primary">Entities</a><a href="#portal-access" className="hover:text-primary">Portal access</a>
+        <a href="#overview" className="hover:text-primary">Overview</a><a href="#notes" className="hover:text-primary">Notes</a><a href="#financial-position" className="hover:text-primary">Financial position</a><a href="#lending-history" className="hover:text-primary">Lending history</a><a href="#referrers" className="hover:text-primary">Referrers</a><a href="#entities" className="hover:text-primary">Entities</a><a href="#portal-access" className="hover:text-primary">Portal access</a>
       </nav>
       <div className="grid gap-4 sm:grid-cols-3">
         <Card><p className="text-sm text-muted-foreground">Applications & settlements</p><p className="text-2xl font-semibold mt-1">{contact.applications.length}</p></Card>
@@ -962,6 +1017,15 @@ export default function ContactDetail() {
         <PersonProfileBoard
           person={contact}
           onAddressChanged={(a) => setContact((prev) => (prev ? { ...prev, ...a } : prev))}
+        />
+      </section>
+
+      <section id="notes" className="scroll-mt-6">
+        <ContactNotesCard
+          key={contact.id}
+          contactId={contact.id}
+          notes={contact.notes ?? null}
+          onSaved={(notes) => setContact((prev) => (prev ? { ...prev, notes } : prev))}
         />
       </section>
 
