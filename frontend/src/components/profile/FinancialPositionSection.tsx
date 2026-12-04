@@ -6,13 +6,12 @@ import { Button, Card, Input, Select } from '../ui';
 import { getErrorMessage } from '../../lib/utils';
 import { saveBlob } from '../../lib/arrears';
 import { downloadElementPdf } from '../../lib/pdfExport';
-import { A4_PRINT_WIDTH_PX, PRINT_INSET } from '../../lib/printPage';
 import { formatMonth } from '../../lib/addressHistory';
 import {
-  FREQUENCY_LABELS, KINDS, OWE_KINDS, OWN_KINDS, OWNERSHIP_LABELS, assetValue, carriesDebt, countedDebt, itemTitle, lvr,
-  money, newItemId, oweLines, ownItems, possibleDuplicate, rentalMonthly, statementRows, totals, type OweLine,
+  FREQUENCY_LABELS, KINDS, OWE_KINDS, OWN_KINDS, OWNERSHIP_LABELS, assetValue, assetsLiabilities, carriesDebt, countedDebt, itemTitle, lvr,
+  monthlySummary, money, newItemId, oweLines, ownItems, possibleDuplicate, rentalMonthly, totals, type OweLine,
 } from '../../lib/financialPosition';
-import XpressPrintHeader from '../print/XpressPrintHeader';
+import AssetsLiabilitiesDocument from '../print/AssetsLiabilitiesPrint';
 import { MoneyInput } from './PersonDetails';
 import { Modal } from './ProfileUi';
 import { useVoice } from '../../lib/profileVoice';
@@ -37,6 +36,11 @@ export default function FinancialPositionSection({ base, personName, profile, on
   const [savingNotes, setSavingNotes] = useState(false);
   const [downloading, setDownloading] = useState<'xlsx' | 'pdf' | null>(null);
   const t = totals(fp);
+  const m = monthlySummary(fp, {
+    expenses: profile.expenses.amounts,
+    rentAmount: profile.residential_status === 'renting' ? profile.landlord.rent_amount : null,
+    rentFrequency: profile.landlord.rent_frequency,
+  });
   const own = ownItems(fp);
   const owe = oweLines(fp);
   const printId = `financial-position-${base.replace(/[^\w-]+/g, '-')}`;
@@ -79,9 +83,9 @@ export default function FinancialPositionSection({ base, personName, profile, on
     try {
       if (format === 'xlsx') {
         const { data } = await api.get<Blob>(`${base}/financial-position/xlsx`, { responseType: 'blob' });
-        saveBlob(data, `Financial-Position-${safeName}.xlsx`);
+        saveBlob(data, `Assets-and-Liabilities-${safeName}.xlsx`);
       } else {
-        await downloadElementPdf(printId, `Financial-Position-${safeName}.pdf`, 'landscape');
+        await downloadElementPdf(printId, `Assets-and-Liabilities-${safeName}.pdf`, 'portrait');
       }
     } catch (err) {
       toast(getErrorMessage(err, 'Download failed'), 'error');
@@ -100,37 +104,33 @@ export default function FinancialPositionSection({ base, personName, profile, on
       <Card padding="none" className="overflow-hidden">
         <div className="flex flex-wrap items-start justify-between gap-3 px-5 pt-5">
           <div>
-            <h3 className="text-lg font-semibold">Statement of financial position</h3>
+            <h3 className="text-lg font-semibold">Statement of assets &amp; liabilities</h3>
             <p className="text-sm text-muted-foreground mt-0.5">{v('Kept on the profile and reused for every loan. Credit cards count at their limit.', 'Everything you own and owe. It’s saved to your profile, ready for any future loan.')}</p>
           </div>
-          <div className="flex gap-2">
-            <Button variant="secondary" size="sm" loading={downloading === 'xlsx'} onClick={() => download('xlsx')}>Excel</Button>
+          <div className="flex items-center gap-2">
+            <span className="hidden sm:inline text-[12px] text-muted-foreground">Download</span>
             <Button variant="secondary" size="sm" loading={downloading === 'pdf'} onClick={() => download('pdf')}>PDF</Button>
+            <Button variant="secondary" size="sm" loading={downloading === 'xlsx'} onClick={() => download('xlsx')}>Excel</Button>
           </div>
         </div>
 
-        <dl className="mx-5 mt-4 grid grid-cols-2 sm:grid-cols-5 rounded-xl border border-border divide-x divide-y sm:divide-y-0 divide-border overflow-hidden">
-          {[
-            ['Assets', money(t.assets)],
-            ['Debts', money(t.debts)],
-            ['Net position', money(t.net)],
-            ['Repayments', `${money(t.repayments)}/mth`],
-            ['Rental income', `${money(t.rental)}/mth`],
-          ].map(([label, value], i) => (
-            <div key={label} className={`px-4 py-3 ${i === 2 ? 'bg-secondary/40' : ''}`}>
-              <dt className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">{label}</dt>
-              <dd className={`mt-1 tabular-nums ${i === 2 ? 'text-lg font-semibold' : 'text-base font-medium'} ${i === 2 && t.net < 0 ? 'text-destructive' : ''}`}>{value}</dd>
-            </div>
-          ))}
-        </dl>
+        {/* Monthly figures — for servicing, never part of the net position. */}
+        {(m.repayments > 0 || m.rental > 0 || m.living != null || m.rent != null) && (
+          <div className="mx-5 mt-4 flex flex-wrap gap-x-6 gap-y-1 text-[13px] text-muted-foreground">
+            {m.repayments > 0 && <span>Loan repayments <strong className="font-medium text-foreground tabular-nums">{money(m.repayments)}</strong>/mth</span>}
+            {m.living != null && <span>Living expenses <strong className="font-medium text-foreground tabular-nums">{money(m.living)}</strong>/mth</span>}
+            {m.rent != null && <span>Rent <strong className="font-medium text-foreground tabular-nums">{money(m.rent)}</strong>/mth</span>}
+            {m.rental > 0 && <span>Rental income <strong className="font-medium text-[var(--led-success)] tabular-nums">{money(m.rental)}</strong>/mth</span>}
+          </div>
+        )}
 
-        {/* Two lists, as the lender reads them. A loan on a property or vehicle
-            is entered once, on the asset, and appears under "owe" by itself. */}
-        <div className="grid md:grid-cols-2 gap-x-8 gap-y-6 px-5 py-5">
+        {/* Two columns, as the lender reads them: assets left, liabilities
+            right. A loan on a property or vehicle is entered once, on the
+            asset, and appears under liabilities by itself. */}
+        <div className="grid md:grid-cols-2 gap-x-8 gap-y-6 px-5 pt-5 pb-4">
           <div>
             <div className="mb-1 flex items-baseline justify-between">
-              <h4 className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--led-muted)]">{v('What they own', 'What you own')}</h4>
-              <span className="text-[12px] tabular-nums text-muted-foreground">{money(t.assets)}</span>
+              <h4 className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--led-ink-2)]">Assets <span className="normal-case tracking-normal font-normal text-muted-foreground">· {v('what they own', 'what you own')}</span></h4>
             </div>
             {own.length === 0
               ? <p className="py-3 text-sm text-muted-foreground border-y border-border/70">Nothing yet.</p>
@@ -139,14 +139,28 @@ export default function FinancialPositionSection({ base, personName, profile, on
           </div>
           <div>
             <div className="mb-1 flex items-baseline justify-between">
-              <h4 className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--led-muted)]">{v('What they owe', 'What you owe')}</h4>
-              <span className="text-[12px] tabular-nums text-muted-foreground">{money(t.debts)}</span>
+              <h4 className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--led-ink-2)]">Liabilities <span className="normal-case tracking-normal font-normal text-muted-foreground">· {v('what they owe', 'what you owe')}</span></h4>
             </div>
             {owe.length === 0
               ? <p className="py-3 text-sm text-muted-foreground border-y border-border/70">Nothing yet.</p>
               : <ul className="divide-y divide-border/70 border-y border-border/70">{owe.map((line) => <OweRow key={line.key} line={line} duplicateOf={possibleDuplicate(line.item, fp.items)} onOpen={() => setEditing(line.item)} />)}</ul>}
             <AddChips kinds={OWE_KINDS} onAdd={startNew} />
             <p className="mt-2 text-[12px] text-muted-foreground">{v('Mortgages and car loans go on the property or vehicle — they show here by themselves.', 'Add a mortgage or car loan on the property or car itself — it then shows here automatically.')}</p>
+          </div>
+        </div>
+
+        {/* Totals under each column, then the net position as the closing line. */}
+        <div className="mx-5 mb-5 overflow-hidden rounded-xl border border-border">
+          <div className="grid md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-border bg-secondary/30">
+            <div className="flex items-baseline justify-between px-4 py-2.5 text-sm"><span className="font-medium">Total assets</span><span className="font-semibold tabular-nums">{money(t.assets)}</span></div>
+            <div className="flex items-baseline justify-between px-4 py-2.5 text-sm"><span className="font-medium">Total liabilities</span><span className="font-semibold tabular-nums">{money(t.debts)}</span></div>
+          </div>
+          <div className="flex flex-wrap items-baseline justify-between gap-2 border-t border-border bg-[var(--led-accent)] px-4 py-3 text-[var(--led-accent-ink)]">
+            <div>
+              <div className="text-[12px] font-semibold uppercase tracking-[0.14em]">Net position</div>
+              <div className="text-[12px] opacity-75">Total assets less total liabilities</div>
+            </div>
+            <div className={`text-xl font-semibold tabular-nums ${t.net < 0 ? 'text-[#fca5a5]' : ''}`}>{t.net < 0 ? `−${money(-t.net)}` : money(t.net)}</div>
           </div>
         </div>
 
@@ -180,7 +194,7 @@ export default function FinancialPositionSection({ base, personName, profile, on
           others={fp.items}
         />
       )}
-      <PrintableStatement id={printId} name={personName} fp={fp} />
+      <AssetsLiabilitiesDocument id={printId} name={personName} sheet={assetsLiabilities(fp)} monthly={m} notes={fp.notes} />
     </section>
   );
 }
@@ -441,74 +455,6 @@ function Segmented({ label, value, options, onChange }: {
           {text}
         </button>
       ))}
-    </div>
-  );
-}
-
-/* ── PDF ─────────────────────────────────────────────────────────────────── */
-
-const SANS = 'Inter, "Helvetica Neue", Arial, sans-serif';
-
-function PrintableStatement({ id, name, fp }: { id: string; name: string; fp: FinancialPosition }) {
-  const t = totals(fp);
-  const th: React.CSSProperties = { background: '#1f2a44', color: '#fff', padding: '5px 5px', textAlign: 'left', fontWeight: 700, fontSize: 8 };
-  const td: React.CSSProperties = { borderBottom: '1px solid #d9dde5', padding: '4px 5px', fontSize: 8.5, verticalAlign: 'top', wordBreak: 'break-word' };
-  const right: React.CSSProperties = { ...td, textAlign: 'right', whiteSpace: 'nowrap' };
-  const cols = ['Item', 'Asset value', 'Current debt', 'LVR', 'Bank name', 'Repayments /mth', 'Interest rate', 'Start date', 'Term', 'Balloon', 'Details of the asset', 'Rental income /mth', 'Ownership'];
-  return (
-    <div style={{ position: 'absolute', left: -10000, top: 0 }} aria-hidden>
-      <div id={id} style={{ width: A4_PRINT_WIDTH_PX.landscape, background: '#fff', color: '#111827', fontFamily: SANS, fontSize: 10, lineHeight: 1.35 }}>
-        <XpressPrintHeader eyebrow="Statement of Financial Position" title={name} />
-        <div style={{ padding: `0 ${PRINT_INSET}px 16px` }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-            <thead><tr>{cols.map((c) => <th key={c} style={th}>{c}</th>)}</tr></thead>
-            <tbody>
-              {statementRows(fp).map((r) => {
-                const { item } = r;
-                // Loan columns sit on the loan's own row (a split mortgage) or on
-                // a standalone debt; the asset row carries value, rent and details.
-                const loanCols = r.loan;
-                return (
-                  <tr key={r.key}>
-                    <td style={{ ...td, fontWeight: 600 }}>{r.label}</td>
-                    <td style={right}>{r.value != null ? money(r.value) : ''}</td>
-                    <td style={right}>{r.debt != null ? money(r.debt) : ''}</td>
-                    <td style={right}>{r.lvr != null ? `${r.lvr}%` : ''}</td>
-                    <td style={td}>{loanCols || !carriesDebt(item) ? item.lender ?? '' : ''}</td>
-                    <td style={right}>{loanCols && item.repayment != null ? money(item.repayment) : ''}</td>
-                    <td style={right}>{loanCols && item.interest_rate != null ? `${item.interest_rate}%` : ''}</td>
-                    <td style={td}>{loanCols && item.start_month ? formatMonth(item.start_month) : ''}</td>
-                    <td style={td}>{loanCols && item.term_years != null ? `${item.term_years} yrs` : ''}</td>
-                    <td style={right}>{loanCols && item.balloon ? money(item.balloon) : ''}</td>
-                    <td style={td}>
-                      {[item.kind === 'credit_card' && item.debt != null ? `Outstanding ${money(item.debt)}` : null, item.details, r.value != null || !r.loan ? item.notes : null].filter(Boolean).join(' · ')}
-                    </td>
-                    <td style={right}>{r.value != null && rentalMonthly(item) != null ? money(rentalMonthly(item)) : ''}</td>
-                    <td style={td}>{[item.ownership ? OWNERSHIP_LABELS[item.ownership] : null, item.owners].filter(Boolean).join(': ')}</td>
-                  </tr>
-                );
-              })}
-              {fp.items.length === 0 && <tr><td colSpan={cols.length} style={{ ...td, fontStyle: 'italic', color: '#6b7280' }}>Nothing recorded.</td></tr>}
-              <tr style={{ background: '#eef1f6', fontWeight: 700 }}>
-                <td style={{ ...td, fontWeight: 700 }}>TOTAL</td>
-                <td style={{ ...right, fontWeight: 700 }}>{money(t.assets)}</td>
-                <td style={{ ...right, fontWeight: 700 }}>{money(t.debts)}</td>
-                <td style={td} /><td style={td} />
-                <td style={{ ...right, fontWeight: 700 }}>{money(t.repayments)}</td>
-                <td style={td} colSpan={5} />
-                <td style={{ ...right, fontWeight: 700 }}>{money(t.rental)}</td>
-                <td style={td} />
-              </tr>
-            </tbody>
-          </table>
-          <p style={{ marginTop: 8, fontSize: 10 }}><strong>Net position (assets less debts): {money(t.net)}</strong></p>
-          <p style={{ fontSize: 8, color: '#6b7280' }}>Credit cards are counted at their limit.</p>
-          <div style={{ marginTop: 12, border: '1px solid #d9dde5', padding: 8, minHeight: 60 }}>
-            <div style={{ fontSize: 9, fontWeight: 700, marginBottom: 4 }}>Notes for the application</div>
-            <div style={{ fontSize: 9, whiteSpace: 'pre-line' }}>{fp.notes ?? ''}</div>
-          </div>
-        </div>
-      </div>
     </div>
   );
 }

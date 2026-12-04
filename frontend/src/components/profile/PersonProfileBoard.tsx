@@ -24,7 +24,6 @@ export interface ProfilePerson {
   suburb: string | null;
   state: string | null;
   postcode: string | null;
-  notes?: string | null;
 }
 
 /**
@@ -113,7 +112,7 @@ export default function PersonProfileBoard({ person, applicationId, header, onAd
         <div className="grid md:grid-cols-2 divide-y md:divide-y-0 divide-border">
           <div className="divide-y divide-border md:border-r md:border-border">
             {profile ? (
-              <PersonalDetailsPanel base={base} profile={profile} onSaved={saved} canEditEmail notes={person.notes} />
+              <PersonalDetailsPanel base={base} profile={profile} onSaved={saved} canEditEmail />
             ) : (
               <p className="p-5 text-sm text-muted-foreground">Loading profile…</p>
             )}

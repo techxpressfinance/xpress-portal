@@ -1,14 +1,16 @@
 import type { CSSProperties, ReactNode } from 'react';
 import XpressPrintHeader from './XpressPrintHeader';
+import { AssetsLiabilitiesTable, MonthlyStrip } from './AssetsLiabilitiesPrint';
 import { A4_PRINT_WIDTH_PX, PRINT_INSET } from '../../lib/printPage';
 import { DOC_TYPE_LABELS, LOAN_CATEGORIES, LOAN_TYPE_LABELS, STATUS_LABEL, categoryForSubType, findLoanSubType } from '../../lib/constants';
 import { applicantCounterpart, applicantDisplayName, applicantEmail, applicantName, isCompanyApplicant } from '../../lib/applicantName';
 import { formatAbn } from '../../lib/acn';
-import { formatDate } from '../../lib/utils';
-import type { ContactProfile, Document, LoanApplicant, LoanApplication, PrintProfiles } from '../../types';
+import { formatDate, formatDateTime } from '../../lib/utils';
+import { NOTE_TABS } from '../../lib/notesHistory';
+import type { ApplicationNote, ContactProfile, Document, LoanApplicant, LoanApplication, PrintProfiles, Scratchpad } from '../../types';
 import { describePeriod, formatMonth, historyStatus } from '../../lib/addressHistory';
 import { EXPENSE_GROUPS, expensesTotal, groupTotal } from '../../lib/expenses';
-import { FREQUENCY_LABELS, OWNERSHIP_LABELS, carriesDebt, monthly, rentalMonthly, statementRows, totals } from '../../lib/financialPosition';
+import { FREQUENCY_LABELS, assetsLiabilities, monthly, monthlySummary } from '../../lib/financialPosition';
 import { EMPLOYMENT_LABELS, GENDER_LABELS, MARITAL_LABELS, RESIDENTIAL_LABELS } from '../../lib/personProfile';
 import { ENTITY_TYPE_CONFIG } from '../../lib/constants';
 
@@ -240,12 +242,17 @@ export default function ApplicationPrint({
   documents,
   referrer,
   profiles,
+  notes,
+  scratchpad,
 }: {
   application: LoanApplication;
   documents: Document[];
   referrer: { full_name: string | null; organization_name?: string | null } | null;
   /** Each person's profile (signed copy, else current) and the entity's. */
   profiles?: PrintProfiles | null;
+  /** The loan's notes (every tab but the sticky notes) and its sticky notes. */
+  notes?: ApplicationNote[] | null;
+  scratchpad?: Scratchpad | null;
 }) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let extra: Record<string, any> = {};
@@ -572,10 +579,12 @@ export default function ApplicationPrint({
         <FieldSection title="Other details" fields={otherFields} />
 
         {application.notes && (
-          <Section title="Notes">
+          <Section title="Application notes">
             <div className="break-inside-avoid" style={{ fontSize: 10.5, color: '#333', whiteSpace: 'pre-wrap', paddingTop: 6 }}>{application.notes}</div>
           </Section>
         )}
+
+        <NotesSections notes={notes ?? []} scratchpad={scratchpad ?? null} />
 
         {documents.length > 0 && (
           <Section title={`Documents (${documents.length})`}>
@@ -618,18 +627,11 @@ export function PersonProfilePrint({ person }: { person: PrintProfiles['people']
   const addr = historyStatus(p.addresses, null, p.address_history_note);
   const jobs = historyStatus(p.employments, null, p.employment_history_note);
   const fp = p.financial_position;
-  const t = totals(fp);
   const inc = p.income;
   const incomeTotal = [inc.payg_net, inc.business_net, inc.other_net].reduce<number>((n, v) => n + (v ?? 0), 0);
   const refs = p.references.items.filter((r) => r.name);
   const l = p.landlord;
   const a = p.accountant;
-  const loanBits = (it: (typeof fp.items)[number]) => [
-    it.interest_rate != null && `${it.interest_rate}%`,
-    it.start_month && `since ${formatMonth(it.start_month)}`,
-    it.term_years != null && `${it.term_years} yrs`,
-    it.balloon && `balloon ${money(it.balloon)}`,
-  ].filter(Boolean).join(' · ');
   return (
     <Section title={`${name} — ${person.role}`}>
       <div className="break-inside-avoid" style={{ fontSize: 9.5, color: MUTED, paddingTop: 5 }}>
@@ -719,38 +721,13 @@ export function PersonProfilePrint({ person }: { person: PrintProfiles['people']
 
       {(fp.items.length > 0 || fp.notes) && (
         <>
-          <Sub>Statement of financial position</Sub>
-          <Table
-            head={['Item', 'Asset value', 'Current debt', 'LVR', 'Bank', 'Repay / mth', 'Details']}
-            widths={['20%', '12%', '12%', '7%', '14%', '11%', '24%']}
-            rows={[
-              ...statementRows(fp).map((r) => {
-                const it = r.item;
-                const own = [it.ownership && OWNERSHIP_LABELS[it.ownership], it.owners].filter(Boolean).join(': ');
-                const rent = r.value != null ? rentalMonthly(it) : null;
-                const details = [
-                  it.kind === 'credit_card' && it.debt != null && `Outstanding ${money(it.debt)}`,
-                  it.details,
-                  r.loan && loanBits(it),
-                  rent != null && `Rent ${money(rent)}/mth`,
-                  r.value != null && own,
-                  (r.value != null || !r.loan) && it.notes,
-                ].filter(Boolean).join(' · ');
-                return [
-                  <span style={{ fontWeight: 600 }}>{r.label}</span>,
-                  r.value != null ? money(r.value) : '',
-                  r.debt != null ? money(r.debt) : '',
-                  r.lvr != null ? `${r.lvr}%` : '',
-                  // The lender sits on the loan's row, not on the asset it's secured against.
-                  r.loan || !carriesDebt(it) ? it.lender ?? '' : '',
-                  r.loan && it.repayment != null ? money(it.repayment) : '',
-                  details,
-                ];
-              }),
-              [<strong>Total</strong>, <strong>{money(t.assets)}</strong>, <strong>{money(t.debts)}</strong>, '', '', <strong>{money(t.repayments)}</strong>,
-                <strong>Net position {money(t.net)}{t.rental ? ` · rent ${money(t.rental)}/mth` : ''}</strong>],
-            ]}
-          />
+          <Sub>Statement of assets &amp; liabilities</Sub>
+          <MonthlyStrip m={monthlySummary(fp, {
+            expenses: p.expenses.amounts,
+            rentAmount: p.residential_status === 'renting' ? l.rent_amount : null,
+            rentFrequency: l.rent_frequency,
+          })} />
+          <AssetsLiabilitiesTable sheet={assetsLiabilities(fp)} />
           <div className="break-inside-avoid" style={{ fontSize: 8.5, color: MUTED, paddingTop: 3 }}>Credit cards are counted at their limit.</div>
           {fp.notes && <Note>Notes for the application: {fp.notes}</Note>}
         </>
@@ -810,6 +787,71 @@ export function EntityProfilePrint({ entity: e }: { entity: NonNullable<PrintPro
         </>
       )}
     </Section>
+  );
+}
+
+/** Who a deal note was shared with beyond the team, when it was. */
+function sharedWith(n: ApplicationNote): string | null {
+  const out = n.visibility.filter((v) => v === 'client' || v === 'referrer');
+  return out.length ? `Shared with ${out.join(' & ')}` : null;
+}
+
+/** Every note on the loan, one section per tab in the order the Notes tab
+ *  shows them, oldest first. Personal notes are never printed. */
+function NotesSections({ notes, scratchpad }: { notes: ApplicationNote[]; scratchpad: Scratchpad | null }) {
+  const printable = notes.filter((n) => !n.visibility.includes('personal'));
+  return (
+    <>
+      {NOTE_TABS.map(({ category, label }) => {
+        if (category === 'scratchpad') {
+          if (!scratchpad?.content.trim()) return null;
+          return (
+            <Section key={category} title={label}>
+              <NoteEntry
+                meta={[scratchpad.updated_by_name && `Last edited by ${scratchpad.updated_by_name}`, scratchpad.updated_at && formatDateTime(scratchpad.updated_at)].filter(Boolean).join(' · ')}
+                content={scratchpad.content}
+              />
+            </Section>
+          );
+        }
+        const rows = printable
+          .filter((n) => (n.category ?? 'general') === category)
+          .sort((a, b) => a.created_at.localeCompare(b.created_at));
+        if (!rows.length) return null;
+        return (
+          <Section key={category} title={`${label} (${rows.length})`}>
+            {rows.map((n) => (
+              <NoteEntry
+                key={n.id}
+                meta={[
+                  n.author_name || 'Team',
+                  formatDateTime(n.created_at),
+                  n.updated_at && `edited${n.updated_by_name ? ` by ${n.updated_by_name}` : ''} ${formatDateTime(n.updated_at)}`,
+                  n.lender_name && `Lender: ${n.lender_name}`,
+                  n.decline_reason && `Reason: ${n.decline_reason}`,
+                  sharedWith(n),
+                ].filter(Boolean).join(' · ')}
+                content={n.content}
+              />
+            ))}
+          </Section>
+        );
+      })}
+    </>
+  );
+}
+
+/** One note. Each paragraph is its own avoid block so a long note can still
+ *  run across a page break, but never slices a line in half. */
+function NoteEntry({ meta, content }: { meta: string; content: string }) {
+  const paragraphs = content.split(/\n{2,}/);
+  return (
+    <div style={{ borderBottom: `1px solid ${LINE}`, padding: '6px 0' }}>
+      <div className="break-inside-avoid" style={{ fontSize: 9, color: MUTED, paddingTop: 2 }}>{meta}</div>
+      {paragraphs.map((p, i) => (
+        <div key={i} className="break-inside-avoid" style={{ fontSize: 10.5, color: '#111', whiteSpace: 'pre-wrap', wordBreak: 'break-word', paddingTop: i ? 6 : 3 }}>{p}</div>
+      ))}
+    </div>
   );
 }
 

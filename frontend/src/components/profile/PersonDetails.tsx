@@ -367,8 +367,8 @@ export function PersonalExtrasRows({ personal }: { personal: PersonPersonal }) {
 /** Personal details: the contact's own fields (name, phone, date of birth,
  *  licence — and email, for staff) plus gender, marital status, dependants
  *  and licence expiry. */
-export function PersonalDetailsPanel({ base, profile, onSaved, canEditEmail = false, notes }: {
-  base: string; profile: ContactProfile; onSaved: (p: ContactProfile) => void; canEditEmail?: boolean; notes?: string | null;
+export function PersonalDetailsPanel({ base, profile, onSaved, canEditEmail = false }: {
+  base: string; profile: ContactProfile; onSaved: (p: ContactProfile) => void; canEditEmail?: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const b = profile.basics;
@@ -388,12 +388,6 @@ export function PersonalDetailsPanel({ base, profile, onSaved, canEditEmail = fa
         <Row label="Driver's licence">{b.drivers_license_number || '—'}</Row>
         <PersonalExtrasRows personal={profile.personal} />
       </dl>
-      {notes && (
-        <div className="mt-4 pt-3 border-t border-border">
-          <p className="text-[12px] text-muted-foreground">Notes</p>
-          <p className="text-sm mt-1 whitespace-pre-line">{notes}</p>
-        </div>
-      )}
       {editing && <PersonalModal base={base} profile={profile} canEditEmail={canEditEmail} onSaved={onSaved} onClose={() => setEditing(false)} />}
     </ProfilePanel>
   );

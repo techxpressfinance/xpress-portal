@@ -51,7 +51,7 @@ import { useConfirm } from '../../hooks/useConfirm';
 import { downloadElementPdf, downloadQuoteSheetPdf } from '../../lib/pdfExport';
 import ApplicationPrint from '../../components/print/ApplicationPrint';
 import { migrateQuoteParams, optionTermMonths, termLabel } from '../../lib/quoteTerms';
-import type { ActivityLog, ApplicationNote, BrokerGroup, DeclineReason, ClientAlert, ClientMessage, Contact, DocType, Document, DocumentRequest, EntitySearchResult, Lender, LenderSubmission, LenderSubmissionStatus, LoanApplication, LoanType, QuoteSheet, ReferredBy, ReferrerChange, ReferrerInfo, User, PrintProfiles } from '../../types';
+import type { ActivityLog, ApplicationNote, BrokerGroup, DeclineReason, ClientAlert, ClientMessage, Contact, DocType, Document, DocumentRequest, EntitySearchResult, Lender, LenderSubmission, LenderSubmissionStatus, LoanApplication, LoanType, QuoteSheet, ReferredBy, ReferrerChange, ReferrerInfo, User, PrintProfiles, Scratchpad } from '../../types';
 import { ACTION_ICON_CONFIG, ACTION_LABELS } from '../../lib/constants';
 import { describeActivity } from '../../lib/activityLog';
 import { isVisaHolder } from '../../lib/residency';
@@ -247,6 +247,7 @@ export default function ReviewApplication() {
   const [downloadingAppPdf, setDownloadingAppPdf] = useState(false);
   const [pdfRenderApp, setPdfRenderApp] = useState(false);
   const [printProfiles, setPrintProfiles] = useState<PrintProfiles | null>(null);
+  const [printNotes, setPrintNotes] = useState<{ notes: ApplicationNote[]; scratchpad: Scratchpad | null } | null>(null);
 
   // Document requests state
   const [docRequests, setDocRequests] = useState<DocumentRequest[]>([]);
@@ -915,13 +916,21 @@ export default function ReviewApplication() {
     setDownloadingAppPdf(true);
     // Each person's profile (signed copy, else current) and the entity's —
     // where the personal and financial details live now.
-    try {
-      const { data } = await api.get<PrintProfiles>(`/applications/${application.id}/print-profiles`);
-      setPrintProfiles(data);
-    } catch {
-      setPrintProfiles(null);
+    // …and every note on the loan, so the export is the whole file.
+    const [profilesRes, notesRes, padRes] = await Promise.allSettled([
+      api.get<PrintProfiles>(`/applications/${application.id}/print-profiles`),
+      api.get<ApplicationNote[]>(`/applications/${application.id}/notes`),
+      api.get<Scratchpad>(`/applications/${application.id}/scratchpad`),
+    ]);
+    setPrintProfiles(profilesRes.status === 'fulfilled' ? profilesRes.value.data : null);
+    if (profilesRes.status === 'rejected') {
       toast('Couldn’t load the profiles — the PDF will have the application’s own details only', 'error');
     }
+    setPrintNotes({
+      notes: notesRes.status === 'fulfilled' ? notesRes.value.data : [],
+      scratchpad: padRes.status === 'fulfilled' ? padRes.value.data : null,
+    });
+    if (notesRes.status === 'rejected') toast('Couldn’t load the notes — the PDF will be without them', 'error');
     setPdfRenderApp(true);
     await new Promise(r => setTimeout(r, 150));
     try {
@@ -4094,7 +4103,7 @@ export default function ReviewApplication() {
       {pdfRenderApp && (
         <div style={{ position: 'fixed', left: '-10000px', top: 0 }}>
           <div id="application-pdf-render">
-            <ApplicationPrint application={application} documents={documents} referrer={referrer} profiles={printProfiles} />
+            <ApplicationPrint application={application} documents={documents} referrer={referrer} profiles={printProfiles} notes={printNotes?.notes} scratchpad={printNotes?.scratchpad} />
           </div>
         </div>
       )}
