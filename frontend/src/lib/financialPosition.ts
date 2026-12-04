@@ -1,5 +1,5 @@
-// Statement of financial position — the lender's form, row for row.
-// Backend mirror: services/contact_profile.py (statement + Excel export).
+// Statement of financial position — what the person owns and owes.
+// Backend mirror: services/contact_profile.py (assets_liabilities + Excel export).
 
 import type { FinancialItem, FinancialItemKind, FinancialPosition, Ownership, PayFrequency } from '../types';
 
@@ -107,22 +107,6 @@ export function totals(fp: FinancialPosition) {
   };
 }
 
-const FORM_ORDER: [FinancialItemKind, string | null][] = [
-  ['cash', null], ['property', 'owner_occupied'], ['property', 'investment'], ['credit_card', null],
-  ['home_contents', null], ['vehicle', null], ['super', null], ['shares', null], ['other_asset', null],
-  ['personal_loan', null], ['asset_loan', null], ['business_loan', null],
-];
-
-/** Items in the lender form's order, numbered where there are several of a kind. */
-export function formRows(fp: FinancialPosition): { item: FinancialItem; label: string }[] {
-  const out: { item: FinancialItem; label: string }[] = [];
-  for (const [kind, usage] of FORM_ORDER) {
-    const matching = fp.items.filter((i) => i.kind === kind && (!usage || (i.usage || 'owner_occupied') === usage));
-    matching.forEach((item, n) => out.push({ item, label: itemTitle(item) + (matching.length > 1 ? ` ${n + 1}` : '') }));
-  }
-  return out;
-}
-
 export const money = (n: number | null | undefined): string =>
   n == null ? '—' : `$${Math.round(n).toLocaleString('en-AU')}`;
 
@@ -147,18 +131,19 @@ export interface OweLine {
   secured: boolean;
 }
 
-/** What they owe: their debts, then the loans held on their assets. */
+/** What they owe, in the statement's order: mortgages, vehicle and asset
+ *  finance, cards, personal loans, then business and other debts. A loan held
+ *  on a property or vehicle shows here by itself. */
 export function oweLines(fp: FinancialPosition): OweLine[] {
-  const lines: OweLine[] = fp.items
-    .filter((i) => OWE_KINDS.includes(i.kind) && countedDebt(i) != null)
-    .map((i) => ({ key: i.id, item: i, label: KINDS[i.kind].label, secured: false }));
-  for (const i of fp.items) {
-    if ((i.kind === 'property' || i.kind === 'vehicle') && carriesDebt(i)) {
+  const rank = (i: FinancialItem) => ({ property: 0, vehicle: 1, asset_loan: 1, credit_card: 2, personal_loan: 3 } as Partial<Record<FinancialItemKind, number>>)[i.kind] ?? 4;
+  return [...fp.items]
+    .filter((i) => (OWE_KINDS.includes(i.kind) && countedDebt(i) != null) || ((i.kind === 'property' || i.kind === 'vehicle') && carriesDebt(i)))
+    .sort((a, b) => rank(a) - rank(b) || Number(a.usage === 'investment') - Number(b.usage === 'investment'))
+    .map((i) => {
+      if (i.kind !== 'property' && i.kind !== 'vehicle') return { key: i.id, item: i, label: KINDS[i.kind].label, secured: false };
       const label = i.kind === 'vehicle' ? 'Car loan' : i.usage === 'investment' ? 'Mortgage — investment property' : 'Home mortgage';
-      lines.push({ key: `${i.id}:loan`, item: i, label, secured: true });
-    }
-  }
-  return lines;
+      return { key: `${i.id}:loan`, item: i, label, secured: true };
+    });
 }
 
 /** What they own (an asset-finance loan's asset counts — it's on the form). */
@@ -181,30 +166,152 @@ export function possibleDuplicate(item: FinancialItem, items: FinancialItem[]): 
     && o.debt != null && Math.abs(o.debt - item.debt!) <= Math.max(500, o.debt * 0.01)) ?? null;
 }
 
-export interface StatementRow {
+/* ── Statement of assets & liabilities ─────────────────────────────────────
+   The lender's two-column layout: assets on the left, liabilities on the
+   right, a total under each and the net position as the closing line. Every
+   heading prints even when nothing sits under it ("Nil"), as on the paper
+   form, so a lender can see nothing was left out. Backend mirror:
+   assets_liabilities() in services/contact_profile.py (the Excel export). */
+
+export interface SheetLine {
   key: string;
-  item: FinancialItem;
   label: string;
-  value: number | null;
-  debt: number | null;
-  lvr: number | null;
-  loan: boolean;
+  detail: string;
+  amount: number | null;
 }
 
-/** Rows as the lender's form prints them — a secured loan on its own row
- *  straight after its asset. Mirrors statement() in the backend. */
-export function statementRows(fp: FinancialPosition): StatementRow[] {
-  const out: StatementRow[] = [];
-  for (const { item, label } of formRows(fp)) {
-    const owes = carriesDebt(item);
-    const split = owes && (item.kind === 'property' || item.kind === 'vehicle');
-    out.push({ key: item.id, item, label, value: assetValue(item), debt: split ? null : countedDebt(item), lvr: split ? null : lvr(item), loan: !split && owes });
-    if (split) {
-      const n = label.match(/ (\d+)$/)?.[1];
-      const loanLabel = item.kind === 'vehicle' ? `Car loan${n ? ` ${n}` : ''}`
-        : item.usage === 'investment' ? `Mortgage — investment property${n ? ` ${n}` : ''}` : `Home mortgage${n ? ` ${n}` : ''}`;
-      out.push({ key: `${item.id}:loan`, item, label: loanLabel, value: null, debt: countedDebt(item), lvr: lvr(item), loan: true });
-    }
+export interface SheetGroup {
+  title: string;
+  lines: SheetLine[];
+}
+
+export interface AssetsLiabilities {
+  assets: SheetGroup[];
+  liabilities: SheetGroup[];
+  totals: { assets: number; liabilities: number; net: number };
+}
+
+const join = (...parts: (string | null | undefined | false)[]) => parts.filter(Boolean).join(' · ');
+
+function ownershipText(item: FinancialItem): string | null {
+  return [item.ownership ? OWNERSHIP_LABELS[item.ownership] : null, item.owners].filter(Boolean).join(': ') || null;
+}
+
+/** Lender, repayment, rate, term and balloon of a loan, as one line. */
+export function loanSummary(item: FinancialItem, withLender = true): string {
+  return join(
+    withLender && item.lender,
+    item.repayment != null && `${money(item.repayment)}/mth`,
+    item.interest_rate != null && `${item.interest_rate}% p.a.`,
+    item.term_years != null && `${item.term_years} yr term`,
+    item.start_month && `since ${item.start_month.slice(5, 7)}/${item.start_month.slice(0, 4)}`,
+    !!item.balloon && `balloon ${money(item.balloon)}`,
+  );
+}
+
+const byHomeFirst = (a: FinancialItem, b: FinancialItem) =>
+  Number(a.usage === 'investment') - Number(b.usage === 'investment');
+
+function assetLine(item: FinancialItem): SheetLine {
+  const rent = rentalMonthly(item);
+  const base = { key: item.id, amount: assetValue(item) };
+  switch (item.kind) {
+    case 'cash':
+      return { ...base, label: item.lender || 'Bank account', detail: join(item.details, item.notes) };
+    case 'property':
+      return {
+        ...base,
+        label: item.details || itemTitle(item),
+        detail: join(item.details && itemTitle(item), ownershipText(item), rent != null && `rent ${money(rent)}/mth`, item.notes),
+      };
+    case 'vehicle':
+      return { ...base, label: item.details || 'Motor vehicle', detail: join(ownershipText(item), item.notes) };
+    case 'home_contents':
+      return { ...base, label: 'Home contents', detail: join('est. insured value', item.lender, item.notes) };
+    case 'super':
+      return { ...base, label: item.lender || 'Superannuation', detail: join(item.notes) };
+    case 'asset_loan':
+      return { ...base, label: item.details || 'Financed asset', detail: join(`under finance${item.lender ? ` with ${item.lender}` : ''}`, item.notes) };
+    default: // shares, other_asset
+      return { ...base, label: item.details || KINDS[item.kind].label, detail: join(item.lender, item.notes) };
   }
-  return out;
+}
+
+function liabilityLine(item: FinancialItem): SheetLine {
+  const base = { key: `${item.id}:debt`, amount: countedDebt(item) };
+  switch (item.kind) {
+    case 'property': {
+      const ratio = lvr(item);
+      return {
+        ...base,
+        label: item.lender || 'Mortgage',
+        detail: join(`secured on ${item.details || itemTitle(item).toLowerCase()}`, loanSummary(item, false), ratio != null && `LVR ${ratio}%`),
+      };
+    }
+    case 'vehicle':
+      return { ...base, label: item.lender || 'Car loan', detail: join(`secured on ${item.details || 'the vehicle'}`, loanSummary(item, false)) };
+    case 'credit_card':
+      return {
+        ...base,
+        label: item.lender || 'Credit card',
+        detail: join('counted at its limit', item.debt != null && `${money(item.debt)} owing`, item.repayment != null && `${money(item.repayment)}/mth`, item.notes),
+      };
+    default: // personal_loan, asset_loan, business_loan
+      return { ...base, label: item.lender || KINDS[item.kind].label, detail: join(item.details, loanSummary(item, false), item.notes) };
+  }
+}
+
+const ASSET_GROUPS: [string, (i: FinancialItem) => boolean][] = [
+  ['Cash at bank', (i) => i.kind === 'cash'],
+  ['Real estate', (i) => i.kind === 'property'],
+  ['Motor vehicles', (i) => i.kind === 'vehicle'],
+  ['Furniture & fittings', (i) => i.kind === 'home_contents'],
+  ['Shares & investments', (i) => i.kind === 'shares'],
+  ['Superannuation', (i) => i.kind === 'super'],
+  ['Other assets', (i) => i.kind === 'other_asset' || (i.kind === 'asset_loan' && i.value != null)],
+];
+
+const LIABILITY_GROUPS: [string, (i: FinancialItem) => boolean][] = [
+  ['Mortgages', (i) => i.kind === 'property'],
+  ['Vehicle & equipment finance', (i) => i.kind === 'vehicle' || i.kind === 'asset_loan'],
+  ['Credit cards', (i) => i.kind === 'credit_card'],
+  ['Personal loans', (i) => i.kind === 'personal_loan'],
+  ['Business loans & other liabilities', (i) => i.kind === 'business_loan'],
+];
+
+export function assetsLiabilities(fp: FinancialPosition): AssetsLiabilities {
+  const items = [...fp.items].sort(byHomeFirst);
+  const assets = ASSET_GROUPS.map(([title, match]) => ({
+    title,
+    lines: items.filter((i) => match(i) && assetValue(i) != null).map(assetLine),
+  }));
+  const liabilities = LIABILITY_GROUPS.map(([title, match]) => ({
+    title,
+    lines: items.filter((i) => match(i) && countedDebt(i) != null).map(liabilityLine),
+  }));
+  const t = totals(fp);
+  return { assets, liabilities, totals: { assets: t.assets, liabilities: t.debts, net: t.net } };
+}
+
+/** Monthly figures printed beside the statement — never part of the net
+ *  position, which is balances only. */
+export interface MonthlySummary {
+  repayments: number;
+  rental: number;
+  living: number | null;
+  rent: number | null;
+}
+
+export function monthlySummary(
+  fp: FinancialPosition,
+  extra?: { expenses?: Record<string, number> | null; rentAmount?: number | null; rentFrequency?: PayFrequency | null },
+): MonthlySummary {
+  const t = totals(fp);
+  const living = extra?.expenses ? Object.values(extra.expenses).reduce((n, v) => n + (v || 0), 0) : 0;
+  return {
+    repayments: t.repayments,
+    rental: t.rental,
+    living: living > 0 ? living : null,
+    rent: monthly(extra?.rentAmount, extra?.rentFrequency),
+  };
 }

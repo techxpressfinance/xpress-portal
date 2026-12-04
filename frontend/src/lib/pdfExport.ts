@@ -139,9 +139,18 @@ function stripModernColors(root: HTMLElement): void {
   sanitizeTree(root, window);
 }
 
-function html2canvasOpts(win: Window) {
+/** Browsers refuse a canvas taller than ~32k px (Chrome/Safari) — html2canvas
+ *  then paints nothing past it. Keep a long export under that by dropping the
+ *  render scale below 2x only when it has to. */
+const MAX_CANVAS_PX = 30000;
+
+function captureScale(heightPx: number): number {
+  return heightPx > 0 ? Math.min(2, MAX_CANVAS_PX / heightPx) : 2;
+}
+
+function html2canvasOpts(win: Window, scale = 2) {
   return {
-    scale: 2,
+    scale,
     useCORS: true,
     logging: false,
     onclone: (clonedDoc: Document) => {
@@ -290,7 +299,7 @@ async function renderElementPdf(
         filename,
         pagebreak: { mode: ['css', 'legacy'], avoid: '.break-inside-avoid' },
         image: { type: 'jpeg', quality: 0.98 },
-        html2canvas: html2canvasOpts(window),
+        html2canvas: html2canvasOpts(window, captureScale(clone.scrollHeight)),
         jsPDF: { unit: 'mm', format: 'a4', orientation },
       })
       .from(clone)

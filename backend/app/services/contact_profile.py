@@ -232,14 +232,294 @@ COLUMNS = (
 )
 
 
-def to_xlsx(name: str, stmt: dict) -> bytes:
+# ── Statement of assets & liabilities (the lender's two-column layout) ─────
+# Frontend mirror: assetsLiabilities() in lib/financialPosition.ts — keep the
+# groups, their order and the line wording in step.
+
+
+def _money_text(n: Optional[float]) -> str:
+    return "—" if n is None else f"${round(n):,}"
+
+
+def _join(*parts) -> str:
+    return " · ".join(p for p in parts if p)
+
+
+def _ownership_text(item) -> Optional[str]:
+    return ": ".join(p for p in (OWNERSHIP_LABELS.get(item.ownership or "") if item.ownership else None, item.owners) if p) or None
+
+
+def _loan_summary(item) -> str:
+    return _join(
+        f"{_money_text(item.repayment)}/mth" if item.repayment is not None else None,
+        f"{item.interest_rate:g}% p.a." if item.interest_rate is not None else None,
+        f"{item.term_years:g} yr term" if item.term_years is not None else None,
+        f"since {item.start_month[5:7]}/{item.start_month[:4]}" if item.start_month else None,
+        f"balloon {_money_text(item.balloon)}" if item.balloon else None,
+    )
+
+
+def _asset_value(item) -> Optional[float]:
+    return None if item.kind in ("credit_card", "personal_loan", "business_loan") else item.value
+
+
+def _counted_debt(item) -> Optional[float]:
+    if not _carries_debt(item):
+        return None
+    return item.limit if item.kind == "credit_card" else item.debt
+
+
+def _item_title(item) -> str:
+    if item.kind == "property":
+        return "Investment property" if item.usage == "investment" else "Home"
+    return KIND_LABELS[item.kind]
+
+
+KIND_LABELS = {
+    "cash": "Cash and bank", "property": "Property", "credit_card": "Credit card", "home_contents": "Home contents",
+    "vehicle": "Motor vehicle", "super": "Superannuation", "shares": "Shares / term deposits", "other_asset": "Other asset",
+    "personal_loan": "Personal loan", "asset_loan": "Secured car / asset / machinery loan",
+    "business_loan": "Business loan / other liability",
+}
+
+
+def _asset_line(item) -> dict:
+    rent = monthly(item.rental_income, item.rental_frequency) if item.kind == "property" and item.usage == "investment" else None
+    k = item.kind
+    if k == "cash":
+        label, detail = item.lender or "Bank account", _join(item.details, item.notes)
+    elif k == "property":
+        label = item.details or _item_title(item)
+        detail = _join(_item_title(item) if item.details else None, _ownership_text(item),
+                       f"rent {_money_text(rent)}/mth" if rent is not None else None, item.notes)
+    elif k == "vehicle":
+        label, detail = item.details or "Motor vehicle", _join(_ownership_text(item), item.notes)
+    elif k == "home_contents":
+        label, detail = "Home contents", _join("est. insured value", item.lender, item.notes)
+    elif k == "super":
+        label, detail = item.lender or "Superannuation", _join(item.notes)
+    elif k == "asset_loan":
+        label = item.details or "Financed asset"
+        detail = _join(f"under finance{f' with {item.lender}' if item.lender else ''}", item.notes)
+    else:  # shares, other_asset
+        label, detail = item.details or KIND_LABELS[k], _join(item.lender, item.notes)
+    return {"label": label, "detail": detail, "amount": _asset_value(item)}
+
+
+def _liability_line(item) -> dict:
+    k = item.kind
+    if k == "property":
+        lvr = round(item.debt / item.value * 100, 1) if item.value and item.debt is not None else None
+        label = item.lender or "Mortgage"
+        detail = _join(f"secured on {item.details or _item_title(item).lower()}", _loan_summary(item),
+                       f"LVR {lvr:g}%" if lvr is not None else None)
+    elif k == "vehicle":
+        label, detail = item.lender or "Car loan", _join(f"secured on {item.details or 'the vehicle'}", _loan_summary(item))
+    elif k == "credit_card":
+        label = item.lender or "Credit card"
+        detail = _join("counted at its limit", f"{_money_text(item.debt)} owing" if item.debt is not None else None,
+                       f"{_money_text(item.repayment)}/mth" if item.repayment is not None else None, item.notes)
+    else:  # personal_loan, asset_loan, business_loan
+        label, detail = item.lender or KIND_LABELS[k], _join(item.details, _loan_summary(item), item.notes)
+    return {"label": label, "detail": detail, "amount": _counted_debt(item)}
+
+
+ASSET_GROUPS = (
+    ("Cash at bank", lambda i: i.kind == "cash"),
+    ("Real estate", lambda i: i.kind == "property"),
+    ("Motor vehicles", lambda i: i.kind == "vehicle"),
+    ("Furniture & fittings", lambda i: i.kind == "home_contents"),
+    ("Shares & investments", lambda i: i.kind == "shares"),
+    ("Superannuation", lambda i: i.kind == "super"),
+    ("Other assets", lambda i: i.kind == "other_asset" or (i.kind == "asset_loan" and i.value is not None)),
+)
+LIABILITY_GROUPS = (
+    ("Mortgages", lambda i: i.kind == "property"),
+    ("Vehicle & equipment finance", lambda i: i.kind in ("vehicle", "asset_loan")),
+    ("Credit cards", lambda i: i.kind == "credit_card"),
+    ("Personal loans", lambda i: i.kind == "personal_loan"),
+    ("Business loans & other liabilities", lambda i: i.kind == "business_loan"),
+)
+
+
+def assets_liabilities(fp: FinancialPosition) -> dict:
+    """Assets on the left, liabilities on the right, every heading kept even
+    when empty, totals under each and the net position — the layout lenders
+    know from the paper "Statement of Assets & Liabilities". Same totals as
+    statement(): credit cards at their limit, a secured loan counted once."""
+    items = sorted(fp.items, key=lambda i: i.usage == "investment")  # the home first
+    assets = [{"title": t, "lines": [_asset_line(i) for i in items if match(i) and _asset_value(i) is not None]}
+              for t, match in ASSET_GROUPS]
+    liabilities = [{"title": t, "lines": [_liability_line(i) for i in items if match(i) and _counted_debt(i) is not None]}
+                   for t, match in LIABILITY_GROUPS]
+    total_assets = round(sum(line["amount"] or 0 for g in assets for line in g["lines"]), 2)
+    total_liabilities = round(sum(line["amount"] or 0 for g in liabilities for line in g["lines"]), 2)
+    return {
+        "assets": assets, "liabilities": liabilities,
+        "totals": {"assets": total_assets, "liabilities": total_liabilities, "net": round(total_assets - total_liabilities, 2)},
+    }
+
+
+def monthly_summary(fp: FinancialPosition, expenses=None, landlord=None, residential_status: Optional[str] = None) -> dict:
+    """Monthly figures shown beside the statement for servicing — never part
+    of the net position, which is balances only."""
+    stmt = statement(fp)
+    living = sum(v or 0 for v in (expenses.amounts.values() if expenses else []))
+    rent = None
+    if landlord is not None and residential_status == "renting":
+        rent = monthly(landlord.rent_amount, landlord.rent_frequency)
+    return {
+        "repayments": stmt["totals"]["repayment"] or None,
+        "living": round(living, 2) or None,
+        "rent": rent,
+        "rental": stmt["totals"]["rental_monthly"] or None,
+    }
+
+
+def to_xlsx(name: str, fp: FinancialPosition, monthly_figures: Optional[dict] = None) -> bytes:
+    """Sheet 1 is the lender's statement of assets & liabilities; sheet 2 the
+    full detail of every item (rates, terms, balloons, ownership). Totals and
+    the net position are written as values, not formulas: previews (Quick
+    Look, mail clients) don't calculate, and would show a lender $0."""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
 
+    sheet = assets_liabilities(fp)
+    money_fmt = '"$"#,##0;[Red]-"$"#,##0'
+    navy = "0D1F3C"
+    navy_fill = PatternFill("solid", fgColor=navy)
+    band = PatternFill("solid", fgColor="EEF1F6")
+    rule = Side(style="thin", color="C9CED8")
+    strong = Side(style="medium", color=navy)
+    white_bold = Font(bold=True, color="FFFFFF")
+    muted = Font(color="6B7280", size=9)
+    wrap_top = Alignment(wrap_text=True, vertical="top")
+
     wb = Workbook()
     ws = wb.active
-    ws.title = "Financial position"
+    ws.title = "Assets & Liabilities"
+    # A: asset · B: detail · C: $ · D: gutter · E: liability · F: detail · G: $
+    for col, width in zip("ABCDEFG", (30, 34, 14, 2, 30, 38, 14)):
+        ws.column_dimensions[col].width = width
+    ws.sheet_view.showGridLines = False
+
+    ws["A1"] = "STATEMENT OF ASSETS & LIABILITIES"
+    ws["A1"].font = Font(bold=True, size=14, color=navy)
+    ws["A3"], ws["B3"] = "Name:", name
+    ws["A4"], ws["B4"] = "As at:", datetime.now(timezone.utc).strftime("%d/%m/%Y")
+    for cell in ("B3", "B4"):
+        ws[cell].font = Font(bold=True)
+    r = 5
+    if monthly_figures and any(monthly_figures.values()):
+        parts = [(label, monthly_figures.get(key)) for label, key in (
+            ("Loan repayments", "repayments"), ("Living expenses", "living"), ("Rent", "rent"), ("Rental income", "rental"))]
+        ws.cell(row=r, column=1, value="Monthly: " + "   ·   ".join(
+            f"{label} {_money_text(v)}" for label, v in parts if v)).font = muted
+        r += 1
+
+    r += 1
+    head = r
+    for col, text in ((1, "Assets"), (2, "Details"), (3, "$"), (5, "Liabilities"), (6, "Details"), (7, "$")):
+        c = ws.cell(row=r, column=col, value=text)
+        c.font = white_bold
+        c.fill = navy_fill
+        c.alignment = Alignment(horizontal="right" if text == "$" else "left", vertical="center")
+    ws.row_dimensions[r].height = 20
+    r += 1
+
+    def flatten(groups):
+        out = []
+        for g in groups:
+            out.append(("head", g["title"], None, None))
+            if not g["lines"]:
+                out.append(("nil", "Nil", "", None))
+            out.extend(("line", ln["label"], ln["detail"], ln["amount"]) for ln in g["lines"])
+        return out
+
+    left, right = flatten(sheet["assets"]), flatten(sheet["liabilities"])
+    for i in range(max(len(left), len(right))):
+        for side, base_col in ((left, 1), (right, 5)):
+            if i >= len(side):
+                continue
+            kind, label, detail, amount = side[i]
+            a, d, v = (ws.cell(row=r, column=base_col + n) for n in range(3))
+            a.value = label
+            if kind == "head":
+                a.font = Font(bold=True, color=navy, size=10)
+                for c in (a, d, v):
+                    c.border = Border(bottom=rule)
+            else:
+                d.value = detail or None
+                v.value = amount
+                v.number_format = money_fmt
+                a.alignment = d.alignment = wrap_top
+                v.alignment = Alignment(vertical="top")
+                d.font = muted
+                if kind == "nil":
+                    a.font = Font(italic=True, color="6B7280")
+        ws.cell(row=r, column=4).border = Border(left=rule)
+        r += 1
+
+    totals = sheet["totals"]
+    for col, text in ((1, "Total assets"), (5, "Total liabilities")):
+        ws.cell(row=r, column=col, value=text)
+    ws.cell(row=r, column=3, value=totals["assets"])
+    ws.cell(row=r, column=7, value=totals["liabilities"])
+    for col in range(1, 8):
+        c = ws.cell(row=r, column=col)
+        c.font = Font(bold=True)
+        c.fill = band
+        c.border = Border(top=strong, bottom=rule)
+        if col in (3, 7):
+            c.number_format = money_fmt
+    r += 2
+
+    # The closing line: the net position.
+    ws.cell(row=r, column=1, value="NET POSITION (total assets less total liabilities)")
+    ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=6)
+    net = ws.cell(row=r, column=7, value=totals["net"])
+    net.number_format = money_fmt
+    for col in range(1, 8):
+        c = ws.cell(row=r, column=col)
+        c.fill = navy_fill
+        c.font = Font(bold=True, color="FFFFFF", size=12)
+    ws.row_dimensions[r].height = 24
+    r += 2
+
+    ws.cell(row=r, column=1, value="Credit cards are counted at their full limit. Monthly figures are for servicing and are not part of the net position.").font = muted
+    r += 1
+    if fp.notes:
+        r += 1
+        ws.cell(row=r, column=1, value="Notes for the application").font = Font(bold=True)
+        note = ws.cell(row=r + 1, column=1, value=fp.notes)
+        note.alignment = wrap_top
+        ws.merge_cells(start_row=r + 1, start_column=1, end_row=r + 4, end_column=7)
+        r += 5
+    r += 1
+    ws.cell(row=r, column=1, value="I / We certify that all assets listed above are owned solely by me / us unless otherwise indicated.")
+    ws.cell(row=r + 1, column=1, value="I / We declare that the information given on this form is true and correct.")
+    r += 3
+    for col in (1, 5):
+        ws.cell(row=r, column=col, value="Signed:")
+        ws.cell(row=r + 1, column=col, value="Date:")
+    ws.freeze_panes = ws.cell(row=head + 1, column=1)
+    ws.print_options.horizontalCentered = True
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+
+    _detail_sheet(wb.create_sheet("Detail"), name, statement(fp), get_column_letter)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def _detail_sheet(ws, name: str, stmt: dict, get_column_letter) -> None:
+    """Every item with all its columns — the working detail behind sheet 1."""
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+
     bold = Font(bold=True)
     head_fill = PatternFill("solid", fgColor="1F2A44")
     band = PatternFill("solid", fgColor="EEF1F6")
@@ -247,7 +527,7 @@ def to_xlsx(name: str, stmt: dict) -> bytes:
     box = Border(top=thin, bottom=thin, left=thin, right=thin)
     money = '"$"#,##0'
 
-    ws.cell(row=1, column=1, value="Statement of Financial Position").font = Font(bold=True, size=14)
+    ws.cell(row=1, column=1, value="Statement of Financial Position — detail").font = Font(bold=True, size=14)
     ws.cell(row=2, column=1, value=name).font = bold
     ws.cell(row=3, column=1, value=f"Prepared {datetime.now(timezone.utc).strftime('%d/%m/%Y')}")
     r = 5
@@ -280,30 +560,14 @@ def to_xlsx(name: str, stmt: dict) -> bytes:
                 cell.number_format = "0.00%"
         r += 1
     totals = stmt["totals"]
-    for label, key in (("TOTAL", None), ("Net position (assets less debts)", "net")):
-        ws.cell(row=r, column=1, value=label).font = bold
-        if key:
-            c = ws.cell(row=r, column=2, value=totals["net"])
-            c.number_format = money
-            c.font = bold
-        else:
-            for col, k in ((2, "value"), (3, "debt"), (6, "repayment"), (12, "rental_monthly")):
-                c = ws.cell(row=r, column=col, value=totals[k])
-                c.number_format = money
-                c.font = bold
-        for i in range(1, len(COLUMNS) + 1):
-            ws.cell(row=r, column=i).fill = band
-        r += 1
-    ws.cell(row=r, column=1, value="Credit cards are counted at their limit.").font = Font(italic=True, color="808080")
-    r += 2
-    ws.cell(row=r, column=1, value="Notes for the application").font = bold
-    note = ws.cell(row=r + 1, column=1, value=stmt["notes"] or "")
-    note.alignment = Alignment(wrap_text=True, vertical="top")
-    ws.merge_cells(start_row=r + 1, start_column=1, end_row=r + 6, end_column=len(COLUMNS))
+    ws.cell(row=r, column=1, value="TOTAL").font = bold
+    for col, k in ((2, "value"), (3, "debt"), (6, "repayment"), (12, "rental_monthly")):
+        c = ws.cell(row=r, column=col, value=totals[k])
+        c.number_format = money
+        c.font = bold
+    for i in range(1, len(COLUMNS) + 1):
+        ws.cell(row=r, column=i).fill = band
     ws.freeze_panes = "B6"
-    buf = io.BytesIO()
-    wb.save(buf)
-    return buf.getvalue()
 
 
 # ── Suggestions from the person's applications ───────────────────────────────

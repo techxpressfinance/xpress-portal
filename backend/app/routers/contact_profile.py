@@ -175,17 +175,29 @@ def op_basics(db: Session, contact: Contact, data: ContactBasicsIn, actor_id: st
     return profiles.profile_out(db, contact)
 
 
-def op_xlsx(db: Session, contact: Contact, actor_id: str, tenant_id: str, fp=None) -> Response:
+def op_xlsx(db: Session, contact: Contact, actor_id: str, tenant_id: str, snapshot: Optional[dict] = None) -> Response:
+    """The statement of assets & liabilities as Excel — from the live profile,
+    or from the copy frozen when they signed (``snapshot``)."""
+    from app.schemas.contact_profile import Expenses, FinancialPosition, Landlord
+
     name = " ".join(p for p in (contact.first_name, contact.middle_name, contact.last_name) if p)
-    position = fp if fp is not None else profiles.load_sections(contact)["financial_position"]
-    content = profiles.to_xlsx(name, profiles.statement(position))
+    if snapshot is not None:
+        position = FinancialPosition.model_validate(snapshot.get("financial_position") or {})
+        expenses = Expenses.model_validate(snapshot.get("expenses") or {})
+        landlord = Landlord.model_validate(snapshot.get("landlord") or {})
+        residential = snapshot.get("residential_status")
+    else:
+        sections = profiles.load_sections(contact)
+        position, expenses, landlord = sections["financial_position"], sections["expenses"], sections["landlord"]
+        residential = contact.residential_status
+    content = profiles.to_xlsx(name, position, profiles.monthly_summary(position, expenses, landlord, residential))
     log_activity(db, actor_id, "financial_position_exported", "contact", contact.id, {"format": "xlsx"}, tenant_id=tenant_id)
     db.commit()
     safe = re.sub(r"[^\w-]+", "-", name).strip("-") or "client"
     return Response(
         content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="Financial-Position-{safe}.xlsx"'},
+        headers={"Content-Disposition": f'attachment; filename="Assets-and-Liabilities-{safe}.xlsx"'},
     )
 
 
@@ -365,13 +377,11 @@ def signed_profile(app_id: str, contact_id: str, db: Session = Depends(get_db), 
 @client_router.get("/{app_id}/people/{contact_id}/signed/financial-position/xlsx")
 def signed_financial_position_xlsx(app_id: str, contact_id: str, db: Session = Depends(get_db),
                                    user: User = Depends(staff), tenant_id: str = Depends(get_tenant_id)):
-    from app.schemas.contact_profile import FinancialPosition
-
     snap = _signed_snapshot(db, app_id, contact_id, tenant_id)
     if not snap:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Nothing signed yet")
     contact = _contact(db, contact_id, tenant_id)
-    return op_xlsx(db, contact, user.id, tenant_id, fp=FinancialPosition.model_validate(snap.get("financial_position") or {}))
+    return op_xlsx(db, contact, user.id, tenant_id, snapshot=snap)
 
 
 # ── The signed-in client, on their own application ───────────────────────────

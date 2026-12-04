@@ -161,12 +161,38 @@ def test_statement_lvr_totals_and_excel():
         assert stmt["totals"]["debt"] == 840000
         assert stmt["totals"]["net"] == 510000
 
+        # The lender's layout: assets left, liabilities right, nothing counted twice.
+        sheet = contact_profile.assets_liabilities(FinancialPosition.model_validate(fp))
+        groups = {g["title"]: g["lines"] for g in sheet["assets"] + sheet["liabilities"]}
+        assert [g["title"] for g in sheet["assets"]][:3] == ["Cash at bank", "Real estate", "Motor vehicles"]
+        assert [line["label"] for line in groups["Real estate"]] == ["123 Collins Street Melbourne 3000", "546 Example St"]
+        assert [line["label"] for line in groups["Mortgages"]] == ["Macquarie", "CBA"]
+        assert "LVR 60%" in groups["Mortgages"][0]["detail"]
+        assert groups["Credit cards"][0]["amount"] == 5000
+        assert groups["Personal loans"] == [] and groups["Superannuation"] == []  # headings kept, printed as Nil
+        assert sheet["totals"] == {"assets": 1350000, "liabilities": 840000, "net": 510000}
+
         res = tc.get(f"/api/contacts/{cid}/financial-position/xlsx", headers=hdr["broker"])
         assert res.status_code == 200
-        ws = load_workbook(io.BytesIO(res.content)).active
-        values = [c for row in ws.iter_rows(values_only=True) for c in row if c is not None]
-        assert "Statement of Financial Position" in values
-        assert "Home mortgage" in values and 0.6 in values and "Bonus income not included." in values
+        assert "Assets-and-Liabilities" in res.headers["content-disposition"]
+        wb = load_workbook(io.BytesIO(res.content))
+        assert wb.sheetnames == ["Assets & Liabilities", "Detail"]
+        ws = wb["Assets & Liabilities"]
+        rows = [[c for c in row] for row in ws.iter_rows(values_only=True)]
+        values = [c for row in rows for c in row if c is not None]
+        assert "STATEMENT OF ASSETS & LIABILITIES" in values
+        assert "Assets" in values and "Liabilities" in values and "Bonus income not included." in values
+        total_row = next(row for row in rows if row[0] == "Total assets")
+        assert total_row[4] == "Total liabilities"
+        # Values, not formulas — previews don't calculate and would show $0.
+        assert (total_row[2], total_row[6]) == (1350000, 840000)
+        # The net position is the closing line of the figures.
+        net_row = next(row for row in rows if row[0] and str(row[0]).startswith("NET POSITION"))
+        assert net_row[6] == 510000
+        lines = rows[rows.index(next(row for row in rows if row[0] == "Assets")) + 1:rows.index(total_row)]
+        assert sum(row[2] or 0 for row in lines) == 1350000 and sum(row[6] or 0 for row in lines) == 840000
+        detail = [c for row in wb["Detail"].iter_rows(values_only=True) for c in row if c is not None]
+        assert "Home mortgage" in detail and 0.6 in detail
 
 
 def test_merge_keeps_one_history_and_profile():
