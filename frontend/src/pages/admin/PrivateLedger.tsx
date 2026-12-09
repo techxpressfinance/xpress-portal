@@ -631,6 +631,7 @@ export default function PrivateLedger() {
           onClose={() => setEditing(null)}
           onSaved={onSaved}
           onDeleted={onDeleted}
+          onPaymentsChanged={() => setRefreshKey((k) => k + 1)}
         />
       )}
       {editingPayment && (

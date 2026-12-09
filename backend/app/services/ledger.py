@@ -37,11 +37,12 @@ Clawbacks
   services/clawbacks.py). Each is its own row, keyed by the clawback's id, in
   the month the clawback happened — never the month the loan settled — and
   sits in a "Clawbacks" section at the bottom of that month. Its brokerage is
-  prefilled as minus the amount clawed back and its payees default to the
-  file's referrer at their usual cut (so their commission reverses too); the
-  owner can enter over any of it, as on any deal. Older clawbacks entered
-  straight into the ledger (is_clawback on a LedgerDeal) land in the same
-  section.
+  prefilled as minus the amount clawed back; the owner can enter over the
+  figures, as on any deal. The referrer's commission is NEVER reversed: what
+  they were paid on the original deal stands and the whole clawback is our
+  loss, so a clawback row carries no referrer payee (only staff, if the owner
+  adds one). Older clawbacks entered straight into the ledger (is_clawback on
+  a LedgerDeal) land in the same section and follow the same rule.
 
 Report layout (screen, PDF and Excel alike, as the desk's spreadsheet)
   Each month splits into 1st–15th and after the 15th (work is reviewed
@@ -934,6 +935,7 @@ def build_rows(db: Session, tenant_id: str, apps: list[LoanApplication],
         income_ex = brokerage + doc_fee + origination + vir
         bases = {"brokerage": brokerage, "total_income": income_ex, "finance_amount": finance}
 
+        is_clawback = clawback is not None or bool(e and e.is_clawback)
         saved = shares_by_deal.get(key, [])
         if saved:
             shares = [share_out(share=sh, payee=payees.get(sh.payee_id), user_id=None, legacy=None, bases=bases)
@@ -941,6 +943,10 @@ def build_rows(db: Session, tenant_id: str, apps: list[LoanApplication],
         else:
             uid = (e.referrer_id if e and e.referrer_set else default_user_id)
             shares = [share_out(share=None, payee=payee_by_user.get(uid), user_id=uid, legacy=e, bases=bases)] if uid else []
+        if is_clawback:
+            # A clawback is our loss alone — the referrer keeps what they were
+            # paid on the deal, so no referrer commission reverses here.
+            shares = [s for s in shares if s["payee_kind"] == "staff"]
         referrer_shares = [s for s in shares if s["payee_kind"] != "staff"]
         staff_shares = [s for s in shares if s["payee_kind"] == "staff"]
         comms = sum((_d(s["comms_ex_gst"]) for s in referrer_shares), ZERO)
@@ -949,7 +955,6 @@ def build_rows(db: Session, tenant_id: str, apps: list[LoanApplication],
         staff_gst = sum((_d(s["comms_gst"]) for s in staff_shares), ZERO)
         paid_dates = sorted(s["paid_on"] for s in shares if s["paid_on"])
 
-        is_clawback = clawback is not None or bool(e and e.is_clawback)
         income_gst_amount = (brokerage + doc_fee + origination + vir) * rate
         vb_rate = None if is_clawback else _vb_rate(lender_obj, sub_type, kind, repeat)
         month_volume = volumes.get(settled.strftime("%Y-%m"), ZERO)
@@ -1091,7 +1096,8 @@ def build_rows(db: Session, tenant_id: str, apps: list[LoanApplication],
             # Brokerage reverses; no new volume.
             pricing={"brokerage": -_d(cb.amount), "finance_amount": ZERO}, app_amount=None,
             lender=lender, lender_obj=lender_obj, lender_prefilled=lender_prefilled,
-            default_user_id=app.referrer_id, brokers=brokers, broker_name=broker_names(brokers),
+            # Never the file's referrer: their commission isn't clawed back.
+            default_user_id=None, brokers=brokers, broker_name=broker_names(brokers),
             is_manual=False, clawback=cb,
         ))
     for m in manual:
