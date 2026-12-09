@@ -121,6 +121,7 @@ def download_schedule_xlsx(
     holder_id: str,
     columns: Optional[str] = Query(None, max_length=1000),
     view: Optional[str] = Query(None, max_length=20),
+    include_closed: bool = Query(False),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role("admin", "broker")),
     tenant_id: str = Depends(get_tenant_id),
@@ -128,9 +129,9 @@ def download_schedule_xlsx(
     holder = schedules.get_holder(db, holder_type, holder_id, tenant_id)
     view_key = schedules.parse_view(view)
     keys = schedules.parse_columns(columns, view_key)
-    content = schedules.to_xlsx(schedules.build(db, holder, tenant_id), keys, view_key)
+    content = schedules.to_xlsx(schedules.build(db, holder, tenant_id), keys, view_key, include_closed=include_closed)
     log_activity(db, current_user.id, "commitment_schedule_downloaded", holder_type, holder.id,
-                 {"format": "xlsx", "view": view_key, "columns": keys}, tenant_id=tenant_id)
+                 {"format": "xlsx", "view": view_key, "columns": keys, "include_closed": include_closed}, tenant_id=tenant_id)
     db.commit()
     safe = re.sub(r"[^\w\s-]", "", schedules.holder_name(holder)).strip().replace(" ", "-") or "schedule"
     return Response(

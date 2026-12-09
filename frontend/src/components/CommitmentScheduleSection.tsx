@@ -39,6 +39,7 @@ const COLUMNS_KEY: Record<CommitmentView, string> = {
 };
 const VIEW_KEY = 'commitment-schedule-view';
 const FORMAT_KEY = 'commitment-schedule-format';
+const CLOSED_KEY = 'commitment-schedule-include-closed';
 const VIEW_COPY: Record<CommitmentView, { heading: string; blurb: string; file: string }> = {
   schedule: {
     heading: 'Business commitment schedule',
@@ -51,6 +52,8 @@ const VIEW_COPY: Record<CommitmentView, { heading: string; blurb: string; file: 
     file: 'PPSR-Schedule',
   },
 };
+const closureText = (row: CommitmentRow) =>
+  `${row.closure?.label ?? 'Closed'}${row.closure?.closed_at ? ` ${formatDate(row.closure.closed_at)}` : ''}`;
 const SANS = "ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
 
 const money = (n: number | null | undefined) =>
@@ -99,6 +102,8 @@ export default function CommitmentScheduleSection({ holderType, holderId }: {
   }));
   const chosen = chosenByView[view];
   const [format, setFormat] = useState<Format>(() => readStored<Format>(FORMAT_KEY) === 'pdf' ? 'pdf' : 'xlsx');
+  // Paid-off loans in the download (both views), in their own sections after the totals.
+  const [includeClosed, setIncludeClosed] = useState(() => readStored<boolean>(CLOSED_KEY) === true);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [editing, setEditing] = useState<{ row: CommitmentRow | null; section: SectionKey } | null>(null);
@@ -193,6 +198,7 @@ export default function CommitmentScheduleSection({ holderType, holderId }: {
   const pickView = (v: CommitmentView) => { setView(v); writeStored(VIEW_KEY, v); };
   const copy = VIEW_COPY[view];
   const pickFormat = (f: Format) => { setFormat(f); writeStored(FORMAT_KEY, f); };
+  const pickIncludeClosed = (on: boolean) => { setIncludeClosed(on); writeStored(CLOSED_KEY, on); };
 
   const download = async () => {
     if (!data) return;
@@ -201,7 +207,7 @@ export default function CommitmentScheduleSection({ holderType, holderId }: {
     try {
       if (format === 'xlsx') {
         const { data: blob } = await api.get<Blob>(`${base}/xlsx`, {
-          params: { view, columns: visible.map((c) => c.key).join(',') },
+          params: { view, columns: visible.map((c) => c.key).join(','), include_closed: includeClosed || undefined },
           responseType: 'blob',
         });
         saveBlob(blob, `${copy.file}-${safeName}.xlsx`);
@@ -355,6 +361,18 @@ export default function CommitmentScheduleSection({ holderType, holderId }: {
                 </button>
               ))}
             </div>
+            <label
+              className="inline-flex items-center gap-1.5 text-[12.5px] text-muted-foreground cursor-pointer"
+              title="Adds paid off, sold and refinanced loans after the totals, in two sections: ours, and other brokers / direct. They are never in the totals."
+            >
+              <input
+                type="checkbox"
+                checked={includeClosed}
+                onChange={(e) => pickIncludeClosed(e.target.checked)}
+                className="h-3.5 w-3.5 accent-[var(--led-ink)]"
+              />
+              Include paid-off loans{data?.closed.length ? ` (${data.closed.length})` : ''}
+            </label>
             <Button size="sm" onClick={download} loading={downloading} disabled={!data}>Download</Button>
           </div>
         </div>
@@ -445,7 +463,7 @@ export default function CommitmentScheduleSection({ holderType, holderId }: {
                   aria-expanded={showClosed}
                   className="flex w-full items-center justify-between px-4 py-2.5 text-left text-[13px] font-semibold"
                 >
-                  <span>Closed contracts <span className="font-normal text-muted-foreground">({data.closed.length}) · paid off, sold or refinanced — not in totals or exports</span></span>
+                  <span>Paid off loans <span className="font-normal text-muted-foreground">({data.closed.length}) · paid off, sold or refinanced — not in the totals{includeClosed ? '; included in the download' : '; tick “Include paid-off loans” to download them'}</span></span>
                   <span aria-hidden className="text-muted-foreground">{showClosed ? '−' : '+'}</span>
                 </button>
                 {showClosed && (
@@ -459,8 +477,16 @@ export default function CommitmentScheduleSection({ holderType, holderId }: {
                           <th />
                         </tr>
                       </thead>
-                      <tbody>
-                        {data.closed.map((row) => (
+                      {([
+                        ['ours', `With ${data.arranger}`],
+                        ['other', 'Other brokers / direct'],
+                      ] as const).map(([key, heading]) => {
+                        const rows = data.closed.filter((r) => (key === 'ours') === Boolean(r.application_id));
+                        if (!rows.length) return null;
+                        return (
+                      <tbody key={key}>
+                        <tr><td colSpan={9} className="pt-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-foreground">Paid off — {heading} ({rows.length})</td></tr>
+                        {rows.map((row) => (
                           <tr key={row.id} className="border-b border-border/50 align-top text-muted-foreground">
                             <td className="py-2 pr-3 whitespace-nowrap">
                               <ContractStatusSelect
@@ -493,12 +519,14 @@ export default function CommitmentScheduleSection({ holderType, holderId }: {
                           </tr>
                         ))}
                       </tbody>
+                        );
+                      })}
                     </table>
                   </div>
                 )}
               </div>
             )}
-            <PrintableSchedule id={printId} data={data} visible={visible} eyebrow={copy.heading} />
+            <PrintableSchedule id={printId} data={data} visible={visible} eyebrow={copy.heading} includeClosed={includeClosed} />
           </>
         )}
       </Card>
@@ -548,7 +576,9 @@ function TotalsRow({ label, totals, visible, trailing = false }: {
 
 /** Off-screen A4 landscape layout that the PDF is drawn from — the chosen
  *  columns only, nothing the desk uses internally. */
-function PrintableSchedule({ id, data, visible, eyebrow }: { id: string; data: CommitmentSchedule; visible: CommitmentColumn[]; eyebrow: string }) {
+function PrintableSchedule({ id, data, visible, eyebrow, includeClosed }: {
+  id: string; data: CommitmentSchedule; visible: CommitmentColumn[]; eyebrow: string; includeClosed: boolean;
+}) {
   const th: React.CSSProperties = { color: '#111827', padding: '5px 6px', textAlign: 'left', fontWeight: 700, fontSize: 9 };
   const td: React.CSSProperties = { borderBottom: '1px solid #d9dde5', padding: '4px 6px', fontSize: 9, verticalAlign: 'top', whiteSpace: 'pre-line', wordBreak: 'break-word' };
   const labelAt = visible.findIndex((c) => !TOTALLED.has(c.key));
@@ -601,6 +631,39 @@ function PrintableSchedule({ id, data, visible, eyebrow }: { id: string; data: C
               </tr>
             </tbody>
           </table>
+          {includeClosed && (data.closed_sections ?? []).length > 0 && (
+            <div style={{ marginTop: 22 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, marginBottom: 6 }}>Paid off loans — not included in the totals above</div>
+              {data.closed_sections.map((section) => (
+                <div key={section.key} style={{ marginBottom: 16 }}>
+                  <div style={{ background: '#5b6472', color: '#fff', fontSize: 11, fontWeight: 700, letterSpacing: 0.6, textTransform: 'uppercase', padding: '6px 8px', margin: '4px 0 0' }}>{section.title}</div>
+                  {!section.rows.length ? (
+                    <div style={{ fontSize: 9, color: '#6b7280', fontStyle: 'italic' }}>None recorded.</div>
+                  ) : (
+                    <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                      <thead>
+                        <tr>
+                          {visible.map((c) => <th key={c.key} style={{ ...th, background: '#ecedef', textAlign: c.kind === 'money' ? 'right' : 'left' }}>{c.label}</th>)}
+                          <th style={{ ...th, background: '#ecedef' }}>Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {section.rows.map((row) => (
+                          <tr key={row.id}>
+                            {visible.map((c) => (
+                              <td key={c.key} style={{ ...td, textAlign: c.kind === 'money' ? 'right' : 'left' }}>{cellText(c, row)}</td>
+                            ))}
+                            <td style={td}>{closureText(row)}</td>
+                          </tr>
+                        ))}
+                        <tr>{totalsCells(section.totals, 'Subtotal')}<td style={{ ...td, borderBottom: 'none' }} /></tr>
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </div>
