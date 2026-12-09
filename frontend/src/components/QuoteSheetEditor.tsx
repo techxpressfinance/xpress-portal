@@ -728,7 +728,9 @@ export default function QuoteSheetEditor({ applicationId, quoteSheet, sheetType,
 
   const [pdfClientFacing, setPdfClientFacing] = useState<boolean | null>(null);
 
-  const handleDownloadPdf = async (clientFacing: boolean) => {
+  // Only the client PDF downloads — the internal sheet is view-only on screen.
+  const handleDownloadPdf = async () => {
+    const clientFacing = true;
     if (!previewSheet) {
       toast('Enter an asset price first — there is nothing to quote yet', 'error');
       return;
@@ -738,7 +740,7 @@ export default function QuoteSheetEditor({ applicationId, quoteSheet, sheetType,
     // wait the standalone Quotes list uses for the same component.
     await new Promise(r => setTimeout(r, 500));
     try {
-      const suffix = clientFacing ? 'client' : 'internal';
+      const suffix = 'client';
       const label = quoteSheet ? `v${quoteSheet.version}` : 'draft';
       // Top margin 0 so the dark hero bleeds to the page's top edge; 22mm bottom
       // reserves room for the navy footer band painted on every page.
@@ -1545,19 +1547,10 @@ export default function QuoteSheetEditor({ applicationId, quoteSheet, sheetType,
           <div className="flex items-center gap-2 ml-auto">
             <Button
               variant="secondary"
-              onClick={() => handleDownloadPdf(false)}
-              disabled={!previewSheet || saving}
-              loading={pdfClientFacing === false}
-              title="Internal PDF (includes interest rate)"
-            >
-              PDF
-            </Button>
-            <Button
-              variant="secondary"
-              onClick={() => handleDownloadPdf(true)}
+              onClick={() => handleDownloadPdf()}
               disabled={!previewSheet || saving}
               loading={pdfClientFacing === true}
-              title="Client PDF (no interest rate)"
+              title="Download the client PDF — interest rate and total interest follow the two switches above"
             >
               Client PDF
             </Button>
