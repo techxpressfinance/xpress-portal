@@ -1,6 +1,10 @@
 import { useEffect, useId, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
+// Open dialogs, newest last — Escape closes only the one on top (a payment
+// opened from inside a deal's editor mustn't close the editor too).
+const openStack: string[] = [];
+
 /** The ledger's dialogs: a title, a scrolling body and a footer of actions. */
 export default function LedgerModal({ title, subtitle, onClose, footer, children, wide = false }: {
   title: string;
@@ -12,10 +16,16 @@ export default function LedgerModal({ title, subtitle, onClose, footer, children
 }) {
   const titleId = useId();
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    openStack.push(titleId);
+    return () => { openStack.splice(openStack.lastIndexOf(titleId), 1); };
+  }, [titleId]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && openStack[openStack.length - 1] === titleId) onClose();
+    };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [onClose, titleId]);
 
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">

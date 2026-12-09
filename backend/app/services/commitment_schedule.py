@@ -16,6 +16,11 @@ the director's schedule; a company applicant's deal is on the company's.
 
 Lines are LendingHistoryEntry rows (see that model). Columns are chosen per
 download; the PPSR columns are off unless switched on.
+
+Paid off / sold / refinanced contracts leave the two sections and the totals.
+A download can still list them (``include_closed``): after the totals, in two
+sections of their own — paid off with us, and paid off with an outside broker
+or direct — each with a Status column and a subtotal that is not in the total.
 """
 from __future__ import annotations
 
@@ -368,9 +373,9 @@ def build(db: Session, holder, tenant_id: str) -> dict:
             LendingHistoryEntry.tenant_id == tenant_id, LendingHistoryEntry.id.in_(successor_ids),
         )
     } if successor_ids else {}
-    closed = []
-    for i, e in enumerate(sorted(closed_entries, key=lambda x: x.closed_at or x.created_at, reverse=True)):
-        row = _row(e, i + 1)
+
+    def closed_row(e: LendingHistoryEntry, sr: int) -> dict:
+        row = _row(e, sr)
         row["duplicates"] = []
         successor = successors.get(e.superseded_by_id) if e.superseded_by_id else None
         row["closure"] = {
@@ -380,7 +385,19 @@ def build(db: Session, holder, tenant_id: str) -> dict:
             "notes": e.closure_notes,
             "superseded_by": registry.describe(successor) if successor else None,
         }
-        closed.append(row)
+        return row
+
+    # Newest closed first, for the desk's list on screen.
+    closed = [closed_row(e, i + 1) for i, e in enumerate(
+        sorted(closed_entries, key=lambda x: x.closed_at or x.created_at, reverse=True))]
+    # In settled order like the live sections, split the same way, for downloads.
+    closed_sections = []
+    for key, title, group in (
+        ("ours", f"Paid off — loans by {arranger}", [e for e in closed_entries if e.application_id]),
+        ("other", "Paid off — loans by other brokers / direct", [e for e in closed_entries if not e.application_id]),
+    ):
+        rows = [closed_row(e, i + 1) for i, e in enumerate(group)]
+        closed_sections.append({"key": key, "title": title, "rows": rows, "totals": _totals(rows)})
     return {
         "holder": {
             "type": "contact" if isinstance(holder, Contact) else "organization",
@@ -394,6 +411,7 @@ def build(db: Session, holder, tenant_id: str) -> dict:
         "views": [{"key": k, "label": v["label"], "title": v["title"], "columns": v["columns"]} for k, v in VIEWS.items()],
         "sections": sections,
         "closed": closed,
+        "closed_sections": closed_sections,
         "closure_statuses": [{"value": k, "label": v} for k, v in registry.CLOSURE_STATUSES.items()],
         "totals": _totals(all_rows),
     }
@@ -419,7 +437,13 @@ def parse_columns(value: Optional[str], view: str = DEFAULT_VIEW) -> list[str]:
 
 # ── Excel ────────────────────────────────────────────────────────────
 
-def to_xlsx(schedule: dict, columns: list[str], view: str = DEFAULT_VIEW) -> bytes:
+def _closure_text(row: dict) -> str:
+    c = row.get("closure") or {}
+    when = c.get("closed_at")
+    return f"{c.get('label') or 'Closed'}{' ' + when.strftime('%d/%m/%Y') if when else ''}"
+
+
+def to_xlsx(schedule: dict, columns: list[str], view: str = DEFAULT_VIEW, include_closed: bool = False) -> bytes:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
@@ -434,6 +458,9 @@ def to_xlsx(schedule: dict, columns: list[str], view: str = DEFAULT_VIEW) -> byt
     # Ours in navy, elsewhere in amber, so the two never read as one list.
     section_fill = {"ours": PatternFill("solid", fgColor="1F2A44"), "other": PatternFill("solid", fgColor="7A5A12")}
     section_tint = {"ours": PatternFill("solid", fgColor="E3E8F2"), "other": PatternFill("solid", fgColor="F6EEDC")}
+    # Paid-off loans in grey: history, not commitments.
+    closed_fill = PatternFill("solid", fgColor="5B6472")
+    closed_tint = PatternFill("solid", fgColor="ECEDEF")
     band_fill = PatternFill("solid", fgColor="EEF1F6")
     thin = Side(style="thin", color="C9CED8")
     box = Border(top=thin, bottom=thin, left=thin, right=thin)
@@ -458,24 +485,23 @@ def to_xlsx(schedule: dict, columns: list[str], view: str = DEFAULT_VIEW) -> byt
             if strong:
                 ws.cell(row=row, column=i).fill = band_fill
 
-    for section in schedule["sections"]:
-        head_fill = section_fill[section["key"]]
-        for i in range(1, len(cols) + 1):
+    def write_section(section: dict, r: int, head_fill, tint, closed: bool = False) -> int:
+        width = len(cols) + (1 if closed else 0)
+        for i in range(1, width + 1):
             ws.cell(row=r, column=i).fill = head_fill
         ws.cell(row=r, column=1, value=section["title"].upper()).font = Font(bold=True, size=12, color="FFFFFF")
         ws.row_dimensions[r].height = 22
         r += 1
-        for i, c in enumerate(cols, start=1):
-            cell = ws.cell(row=r, column=i, value=c["label"])
+        for i, label in enumerate([c["label"] for c in cols] + (["Status"] if closed else []), start=1):
+            cell = ws.cell(row=r, column=i, value=label)
             cell.font = Font(bold=True)
-            cell.fill = section_tint[section["key"]]
+            cell.fill = tint
             cell.alignment = Alignment(wrap_text=True, vertical="center")
             cell.border = box
         r += 1
         if not section["rows"]:
             ws.cell(row=r, column=1, value="None recorded.").font = Font(italic=True, color="808080")
-            r += 2
-            continue
+            return r + 2
         for row in section["rows"]:
             for i, c in enumerate(cols, start=1):
                 value = row[c["key"]]
@@ -488,9 +514,16 @@ def to_xlsx(schedule: dict, columns: list[str], view: str = DEFAULT_VIEW) -> byt
                 cell.alignment = Alignment(wrap_text=True, vertical="top")
                 if c["kind"] in fmt:
                     cell.number_format = fmt[c["kind"]]
+            if closed:
+                cell = ws.cell(row=r, column=len(cols) + 1, value=_closure_text(row))
+                cell.border = box
+                cell.alignment = Alignment(wrap_text=True, vertical="top")
             r += 1
         write_totals("Subtotal", section["totals"], r)
-        r += 2
+        return r + 2
+
+    for section in schedule["sections"]:
+        r = write_section(section, r, section_fill[section["key"]], section_tint[section["key"]])
 
     write_totals("TOTAL", schedule["totals"], r, strong=True)
     ws.cell(row=r + 1, column=label_col, value="Annual repayments").font = bold
@@ -499,9 +532,18 @@ def to_xlsx(schedule: dict, columns: list[str], view: str = DEFAULT_VIEW) -> byt
     cell.number_format = fmt["money"]
     cell.font = bold
 
+    if include_closed:
+        r += 4
+        ws.cell(row=r, column=1, value="Paid off loans — not included in the totals above").font = Font(bold=True, size=12)
+        r += 2
+        for section in schedule.get("closed_sections", []):
+            r = write_section(section, r, closed_fill, closed_tint, closed=True)
+
     widths = {"int": 7, "date": 12, "money": 15, "percent": 8, "term": 11, "text": 22, "multiline": 38}
     for i, c in enumerate(cols, start=1):
         ws.column_dimensions[get_column_letter(i)].width = widths[c["kind"]]
+    if include_closed:
+        ws.column_dimensions[get_column_letter(len(cols) + 1)].width = 20
     ws.page_setup.orientation = "landscape"
     ws.page_setup.fitToWidth = 1
     ws.sheet_properties.pageSetUpPr.fitToPage = True

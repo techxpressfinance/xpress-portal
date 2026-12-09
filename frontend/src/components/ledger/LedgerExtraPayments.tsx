@@ -62,11 +62,13 @@ export function PayeeSelect({ payees, value, onChange, className, placeholder = 
  *  extra work, a split of a mandate fee, a staff bonus, a payment made months
  *  after a deal. It may be linked to a deal from any month, or to none; either
  *  way it counts in the month of its date and comes off that month's final profit. */
-export function LedgerPaymentModal({ payment, payees, dealOptions, defaultPayeeKey, onClose, onSaved }: {
+export function LedgerPaymentModal({ payment, payees, dealOptions, defaultPayeeKey, defaultDealKey, onClose, onSaved }: {
   payment: LedgerExtraPayment | null;
   payees: LedgerPayee[];
   dealOptions: DealOption[];
   defaultPayeeKey?: string;
+  /** Pre-link a new payment to this deal (adding from the deal's editor). */
+  defaultDealKey?: string;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -81,7 +83,10 @@ export function LedgerPaymentModal({ payment, payees, dealOptions, defaultPayeeK
   // stored, so an inc-GST entry is converted on the way out.
   const [amountMode, setAmountMode] = useState<'ex' | 'inc'>('ex');
   const [gst, setGst] = useState<'auto' | 'yes' | 'no'>(payment?.gst_set ? (payment.gst ? 'yes' : 'no') : 'auto');
-  const [dealKey, setDealKey] = useState(payment?.deal_key ?? '');
+  const [dealKey, setDealKey] = useState(payment?.deal_key ?? defaultDealKey ?? '');
+  // Payments saved with "Save & add another", e.g. the referrer's and then the
+  // staff member's one-off on the same deal.
+  const [added, setAdded] = useState<{ name: string; amount: number }[]>([]);
   const [status, setStatus] = useState<'unpaid' | 'scheduled' | 'paid'>(payment?.status ?? 'unpaid');
   const [scheduledOn, setScheduledOn] = useState(payment?.scheduled_on ?? '');
   const [paidOn, setPaidOn] = useState(payment?.paid_on ?? '');
@@ -127,7 +132,7 @@ export function LedgerPaymentModal({ payment, payees, dealOptions, defaultPayeeK
     if (!payment && p?.kind === 'staff' && category === 'extra_service') setCategory('staff_bonus');
   };
 
-  const save = async () => {
+  const save = async (another = false) => {
     if (!payeeKey) { toast('Choose who is paid', 'error'); return; }
     if (exAmount == null) { toast(`Enter the amount (${amountMode === 'inc' ? 'inc' : 'ex'} GST)`, 'error'); return; }
     if (status === 'paid' && !paidOn) { toast('Enter the date it was paid', 'error'); return; }
@@ -151,8 +156,19 @@ export function LedgerPaymentModal({ payment, payees, dealOptions, defaultPayeeK
     try {
       if (payment) await api.put(`/ledger/payments/${payment.id}`, body);
       else await api.post('/ledger/payments', body);
-      toast('Saved', 'success');
       onSaved();
+      if (another) {
+        // Keep the deal, date and notes; start the next payee's payment.
+        setAdded((prev) => [...prev, { name: payee ? payeeOptionLabel(payee) : 'Payee', amount: round2(ex + gstAmount) }]);
+        setPayeeKey('');
+        setAmount('');
+        setDescription('');
+        setGst('auto');
+        setCategory('extra_service');
+        toast('Saved — now add the next payment', 'success');
+        return;
+      }
+      toast('Saved', 'success');
       onClose();
     } catch (err) {
       toast(getErrorMessage(err, 'Failed to save'), 'error');
@@ -187,17 +203,30 @@ export function LedgerPaymentModal({ payment, payees, dealOptions, defaultPayeeK
   return (
     <LedgerModal
       title={payment ? 'Extra payment' : 'Add an extra payment'}
-      subtitle="A one-off payment to a referrer or staff member. Link it to a deal from any month, or leave it on its own — it counts in the month of its date and comes off that month's final profit."
+      subtitle={payment
+        ? "A one-off payment to a referrer or staff member. Link it to a deal from any month, or leave it on its own — it counts in the month of its date and comes off that month's final profit."
+        : "A one-off payment to a referrer or staff member, linked to a deal from any month or to none — it counts in the month of its date. Paying more than one person on the same deal (say the referrer and a staff member)? Use Save & add another."}
       onClose={onClose}
       wide
       footer={
         <>
           {payment && <Button variant="ghost" onClick={remove} className="mr-auto">Delete</Button>}
-          <Button variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button onClick={save} loading={saving}>Save</Button>
+          <Button variant="secondary" onClick={onClose}>{added.length ? 'Done' : 'Cancel'}</Button>
+          {!payment && (
+            <Button variant="secondary" onClick={() => save(true)} loading={saving} title="Save this one and add another payment — e.g. the staff member's after the referrer's — on the same deal">
+              Save &amp; add another
+            </Button>
+          )}
+          <Button onClick={() => save()} loading={saving}>Save</Button>
         </>
       }
     >
+      {added.length > 0 && (
+        <div className="mb-3 rounded-lg bg-[var(--led-success-tint)] px-3 py-2 text-[12.5px] text-[var(--led-success)]">
+          <span className="font-medium">Saved {added.length === 1 ? 'one payment' : `${added.length} payments`}{dealKey ? ' on this deal' : ''}:</span>{' '}
+          {added.map((a) => `${a.name} ${formatLedgerMoney(a.amount)}`).join(' · ')}. Add the next one below, or press Done.
+        </div>
+      )}
       <div className="grid gap-3 sm:grid-cols-3">
         <label className="block sm:col-span-2">
           <span className={labelCls}>Paid to</span>

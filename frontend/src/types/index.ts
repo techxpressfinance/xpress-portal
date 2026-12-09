@@ -2545,8 +2545,10 @@ export interface CommitmentSchedule {
   columns: CommitmentColumn[];
   views: CommitmentViewSpec[];
   sections: { key: 'ours' | 'other'; title: string; rows: CommitmentRow[]; totals: CommitmentTotals }[];
-  /** Paid off / sold / refinanced — off the sections, totals and exports. */
+  /** Paid off / sold / refinanced — off the sections and totals; newest closed first. */
   closed: CommitmentRow[];
+  /** The same closed contracts split ours / other brokers, for downloads that include them. */
+  closed_sections: { key: 'ours' | 'other'; title: string; rows: CommitmentRow[]; totals: CommitmentTotals }[];
   closure_statuses: { value: ContractClosureStatus; label: string }[];
   totals: CommitmentTotals;
 }

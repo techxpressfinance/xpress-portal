@@ -62,11 +62,13 @@ export default function QuoteSheets() {
       .finally(() => setLoading(false));
   }, []);
 
-  const handleDownloadPdf = useCallback(async (sheet: QuoteSheet, clientFacing = false) => {
-    setPdfRenderSheet({ sheet, clientFacing });
+  // Only the client PDF downloads — the internal quote sheet (cost rate,
+  // brokerage, fees) is view-only on screen.
+  const handleDownloadPdf = useCallback(async (sheet: QuoteSheet) => {
+    setPdfRenderSheet({ sheet, clientFacing: true });
     await new Promise(r => setTimeout(r, 500));
     try {
-      const suffix = clientFacing ? 'client' : 'internal';
+      const suffix = 'client';
       // Top margin 0 so the dark hero bleeds to the page's top edge; 22mm bottom
       // reserves room for the navy footer band painted on every page.
       await downloadQuoteSheetPdf(`quote-sheet-pdf-${sheet.id}`, `quote-v${sheet.version}-${suffix}.pdf`, [0, 0, 22, 0], true);
@@ -228,21 +230,15 @@ export default function QuoteSheets() {
             </div>
             <div className="flex items-center gap-2">
               <Button
-                variant="secondary"
+                variant="primary"
                 size="sm"
-                onClick={() => handleDownloadPdf(viewingSheet, false)}
+                onClick={() => handleDownloadPdf(viewingSheet)}
+                title="Download the client PDF — interest rate and total interest as set on the quote"
               >
                 <span className="flex items-center gap-1.5">
                   <ArrowDownTrayIcon className="h-3.5 w-3.5" strokeWidth={2} />
-                  PDF
+                  Client PDF
                 </span>
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => handleDownloadPdf(viewingSheet, true)}
-              >
-                Client PDF
               </Button>
             </div>
           </div>
@@ -430,16 +426,9 @@ export default function QuoteSheets() {
                         </span>
                       </button>
                       <button
-                        onClick={() => handleDownloadPdf(sheet, false)}
-                        className="rounded-lg bg-secondary px-3 py-1.5 text-[12px] font-medium text-foreground hover:bg-secondary/80 transition-colors"
-                        title="Internal PDF (includes interest rate)"
-                      >
-                        PDF
-                      </button>
-                      <button
-                        onClick={() => handleDownloadPdf(sheet, true)}
+                        onClick={() => handleDownloadPdf(sheet)}
                         className="rounded-lg bg-primary/10 px-3 py-1.5 text-[12px] font-medium text-primary hover:bg-primary/20 transition-colors"
-                        title="Client PDF (no interest rate)"
+                        title="Download the client PDF — interest rate and total interest as set on the quote"
                       >
                         Client PDF
                       </button>

@@ -8,7 +8,7 @@ import { getErrorMessage, formatDate } from '../../lib/utils';
 import { CATEGORY_STYLE, extraPaymentStatusText, formatLedgerMoney, PAYMENT_METHODS, SHARE_BASE_LABEL, SHARE_STATUS_LABEL } from '../../lib/ledger';
 import type { LedgerBroker, LedgerCategory, LedgerDealRow, LedgerExtraPayment, LedgerPayee, LedgerShare, LedgerShareBase, LedgerShareStatus } from '../../types';
 import LedgerModal from './LedgerModal';
-import { PayeeSelect } from './LedgerExtraPayments';
+import { LedgerPaymentModal, PayeeSelect } from './LedgerExtraPayments';
 
 type MoneyField = 'finance_amount' | 'brokerage' | 'doc_fee' | 'origination_fee' | 'vir' | 'volume_bonus';
 
@@ -94,13 +94,15 @@ const payeeLabel = (p: LedgerPayee) =>
 /** The owner's editor for one deal: what the deal is (ledger-only deals),
  *  our income, everyone who shares in it and how much, and where each payment
  *  stands. Blank figures fall back to what the application says. */
-export default function LedgerDealEditor({ deal, payees, brokers, onClose, onSaved, onDeleted }: {
+export default function LedgerDealEditor({ deal, payees, brokers, onClose, onSaved, onDeleted, onPaymentsChanged }: {
   deal: LedgerDealRow;
   payees: LedgerPayee[];
   brokers: LedgerBroker[];
   onClose: () => void;
   onSaved: (row: LedgerDealRow) => void;
   onDeleted?: (key: string) => void;
+  /** A one-off payment on this deal was added, changed or deleted. */
+  onPaymentsChanged?: () => void;
 }) {
   const { toast } = useToast();
   const confirm = useConfirm();
@@ -136,11 +138,14 @@ export default function LedgerDealEditor({ deal, payees, brokers, onClose, onSav
   const [saving, setSaving] = useState(false);
   // One-off payments linked to this deal, from whatever month they were made in.
   const [linkedPayments, setLinkedPayments] = useState<LedgerExtraPayment[]>([]);
+  const [paymentsKey, setPaymentsKey] = useState(0);
+  // A one-off payment being added (`new`) or changed from this deal.
+  const [editingPayment, setEditingPayment] = useState<LedgerExtraPayment | 'new' | null>(null);
   useEffect(() => {
     api.get<{ payments: LedgerExtraPayment[] }>('/ledger/payments', { params: { deal_key: deal.application_id } })
       .then(({ data }) => setLinkedPayments(data.payments))
       .catch(() => setLinkedPayments([]));
-  }, [deal.application_id]);
+  }, [deal.application_id, paymentsKey]);
 
   const payeeByKey = useMemo(() => new Map(payees.map((p) => [p.key, p])), [payees]);
   // A payee on the deal may no longer be listed (e.g. a deactivated referrer).
@@ -173,6 +178,16 @@ export default function LedgerDealEditor({ deal, payees, brokers, onClose, onSav
 
   const updateShare = (uid: number, patch: Partial<ShareDraft>) =>
     setShares((prev) => prev.map((s) => (s.uid === uid ? { ...s, ...patch } : s)));
+
+  const isStaffKey = (key: string) =>
+    (payeeByKey.get(key)?.kind ?? deal.shares?.find((x) => x.payee_key === key)?.payee_kind) === 'staff';
+  // A clawback is our loss: the referrer keeps the commission they were paid
+  // on the deal, so a clawback row never carries a referrer (the server
+  // refuses one too).
+  const setClawbackOn = (on: boolean) => {
+    setClawback(on);
+    if (on) setShares((prev) => prev.filter((s) => isStaffKey(s.payeeKey)));
+  };
 
   const addPayee = (key: string) => {
     if (!key || shares.some((s) => s.payeeKey === key)) return;
@@ -242,7 +257,7 @@ export default function LedgerDealEditor({ deal, payees, brokers, onClose, onSav
   const reset = async () => {
     const ok = await confirm(manual
       ? { title: 'Delete this ledger-only deal?', message: 'It has no application behind it, so it is removed with its payees and payments.', confirmText: 'Delete', variant: 'danger' }
-      : { title: 'Clear everything entered for this deal?', message: 'Figures go back to what the application says, the payee back to the referrer on the client, and payment records are removed.', confirmText: 'Clear', variant: 'danger' });
+      : { title: 'Clear everything entered for this deal?', message: `${deal.is_clawback ? 'Figures go back to the clawback recorded on the file' : 'Figures go back to what the application says, the payee back to the referrer on the client'}, and payment records are removed.`, confirmText: 'Clear', variant: 'danger' });
     if (!ok) return;
     try {
       const { data } = await api.delete(`/ledger/deals/${deal.application_id}`);
@@ -257,6 +272,8 @@ export default function LedgerDealEditor({ deal, payees, brokers, onClose, onSav
   const inputCls = 'led-input !h-9 w-full text-[13px]';
   const labelCls = 'mb-1 flex items-center gap-1.5 text-[12px] font-medium text-[var(--led-ink-2)]';
   const onDeal = new Set(shares.map((s) => s.payeeKey));
+  // On a clawback only staff can be added — referrers keep their commission.
+  const notAddable = clawback ? new Set([...onDeal, ...payees.filter((p) => p.kind !== 'staff').map((p) => p.key)]) : onDeal;
   const referrerComms = round2(preview.comms - preview.staffComms);
 
   const moneyField = (key: MoneyField, label: string, hint?: ReactNode) => {
@@ -420,7 +437,7 @@ export default function LedgerDealEditor({ deal, payees, brokers, onClose, onSav
             <div className="flex flex-wrap gap-2">
               <ToggleChip on={newLead} onChange={setNewLead}>New lead this month</ToggleChip>
               <ToggleChip on={repeat} onChange={setRepeat}>Repeat customer</ToggleChip>
-              {!recorded && <ToggleChip on={clawback} onChange={setClawback} tone="danger">Clawback</ToggleChip>}
+              {!recorded && <ToggleChip on={clawback} onChange={setClawbackOn} tone="danger">Clawback</ToggleChip>}
             </div>
             {recorded ? (
               <p className="mt-1.5 text-[11.5px] text-[var(--led-danger)]">
@@ -436,9 +453,15 @@ export default function LedgerDealEditor({ deal, payees, brokers, onClose, onSav
         title="Who is paid"
         caption="Referrers and staff who share in this deal. Each one is paid, and tracked, separately."
       >
+        {clawback && (
+          <p className="mb-3 rounded-lg bg-[var(--led-warning-tint)] px-3 py-2 text-[12px] text-[var(--led-warning)]">
+            The referrer keeps the commission they were paid on this deal — a clawback is our loss, so it isn&rsquo;t taken back from them.
+            Only staff can be added here.
+          </p>
+        )}
         {shares.length === 0 && (
           <div className="rounded-lg border border-dashed border-border px-4 py-5 text-center text-[12.5px] text-muted-foreground">
-            Nobody is paid commission on this deal.
+            {clawback ? 'No commission reverses on this clawback.' : 'Nobody is paid commission on this deal.'}
           </div>
         )}
         <div className="space-y-3">
@@ -593,24 +616,30 @@ export default function LedgerDealEditor({ deal, payees, brokers, onClose, onSav
             value={adding}
             onChange={addPayee}
             className={`${inputCls} !w-auto min-w-[260px] flex-1 sm:flex-none`}
-            placeholder={shares.length ? 'Add another referrer or staff member…' : 'Add a referrer or staff member…'}
-            exclude={onDeal}
+            placeholder={clawback ? 'Add a staff member…' : shares.length ? 'Add another referrer or staff member…' : 'Add a referrer or staff member…'}
+            exclude={notAddable}
           />
           <span className="text-[11.5px] text-muted-foreground">Not listed? Add them under Referrer &amp; staff comms → Payees.</span>
         </div>
         <p className="mt-2 text-[11.5px] text-muted-foreground">
-          Paid someone more than their agreed cut? Record the extra under Referrer &amp; staff comms → Extra payments.
+          Paid someone more than their agreed cut, or a one-off on top? Add it under One-off payments on this deal, below.
         </p>
       </Section>
 
-      {linkedPayments.length > 0 && (
-        <Section
-          title="Extra payments linked to this deal"
-          caption="Each counts in the month it was paid, not in this deal's net profit. Change them from the deals table or Referrer & staff comms."
-        >
+      <Section
+        title="One-off payments on this deal"
+        caption="Extra payments outside the agreed comms above — e.g. a one-off to the referrer AND a one-off commission to a staff member. Add as many as the deal needs; each counts in the month it was paid, not in this deal's net profit."
+      >
+        {linkedPayments.length > 0 && (
           <div className="divide-y divide-[var(--led-line)] overflow-hidden rounded-lg border border-border">
             {linkedPayments.map((x) => (
-              <div key={x.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-[12.5px]">
+              <button
+                type="button"
+                key={x.id}
+                onClick={() => setEditingPayment(x)}
+                title="Change or delete this payment"
+                className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-left text-[12.5px] hover:bg-[var(--led-surface-2)]"
+              >
                 <span className="w-[92px] shrink-0 tabular-nums text-muted-foreground">{formatDate(x.payment_date)}</span>
                 <span className="min-w-0 flex-1">
                   <span className="font-medium text-foreground">{x.payee_name || 'Unnamed'}</span>
@@ -620,11 +649,34 @@ export default function LedgerDealEditor({ deal, payees, brokers, onClose, onSav
                   {extraPaymentStatusText(x)}
                 </span>
                 <span className="w-[110px] text-right font-semibold tabular-nums text-foreground">{formatLedgerMoney(x.amount_inc_gst)}</span>
-              </div>
+              </button>
             ))}
           </div>
-          <p className="mt-1.5 text-right text-[11.5px] text-muted-foreground">Amounts inc GST</p>
-        </Section>
+        )}
+        <div className="mt-2 flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => setEditingPayment('new')}
+            className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-primary hover:underline"
+          >
+            <Plus size={14} aria-hidden /> Add a one-off payment
+          </button>
+          {linkedPayments.length > 0 && (
+            <span className="text-[11.5px] text-muted-foreground">
+              {linkedPayments.length} payment{linkedPayments.length === 1 ? '' : 's'} · {formatLedgerMoney(linkedPayments.reduce((a, x) => a + x.amount_inc_gst, 0))} inc GST
+            </span>
+          )}
+        </div>
+      </Section>
+      {editingPayment && (
+        <LedgerPaymentModal
+          payment={editingPayment === 'new' ? null : editingPayment}
+          payees={payees}
+          dealOptions={[{ key: deal.application_id, label: deal.customer_name || 'This deal' }]}
+          defaultDealKey={deal.application_id}
+          onClose={() => setEditingPayment(null)}
+          onSaved={() => { setPaymentsKey((k) => k + 1); onPaymentsChanged?.(); }}
+        />
       )}
 
       <section>

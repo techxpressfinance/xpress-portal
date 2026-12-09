@@ -427,7 +427,7 @@ def set_deal_shares(
     """Who is paid on this deal and how much — replaces the deal's payees.
     One deal can pay several people (e.g. 33% / 67% between partners)."""
     access.require_owner()
-    _one_row(db, access, application_id)
+    row = _one_row(db, access, application_id)
     keys = [_key(sh.payee_key) for sh in data.shares]
     if len(set(keys)) != len(keys):
         raise HTTPException(status_code=400, detail="Each payee can only appear once on a deal")
@@ -436,12 +436,16 @@ def set_deal_shares(
             raise HTTPException(status_code=400, detail="A paid share needs the date it was paid")
         if sh.status == "scheduled" and not sh.scheduled_on:
             raise HTTPException(status_code=400, detail="A scheduled payment needs its date")
+    payees = [_resolve_payee(db, access, sh.payee_key) for sh in data.shares]
+    if row["is_clawback"] and any(p.kind != "staff" for p in payees):
+        # The referrer keeps their commission when a lender claws back — the
+        # clawback is our loss, so it can't be taken off them here.
+        raise HTTPException(status_code=400, detail="A clawback doesn't reverse the referrer's commission — it stays paid and the clawback is our loss. Only staff can be added here.")
     entry = _entry(db, access.tenant_id, application_id)
     db.query(LedgerDealShare).filter(
         LedgerDealShare.tenant_id == access.tenant_id, LedgerDealShare.deal_key == application_id
     ).delete()
-    for i, sh in enumerate(data.shares):
-        payee = _resolve_payee(db, access, sh.payee_key)
+    for i, (sh, payee) in enumerate(zip(data.shares, payees)):
         db.add(LedgerDealShare(
             tenant_id=access.tenant_id, deal_key=application_id, payee_id=payee.id, sort_order=i,
             share_percent=Decimal(str(sh.share_percent)) if sh.share_percent is not None else None,

@@ -69,3 +69,54 @@ def test_status_from_the_form():
         assert _row(sched, "Running Bank")[0] == "paid_off"
 
         assert tc.patch(f"{base}/{run['id']}", json={"contract_status": "bogus"}, headers=h).status_code == 422
+
+
+def test_paid_off_loans_in_the_download():
+    """Paid-off loans can go in the download, split ours / other brokers, after
+    the totals and never in them."""
+    import io
+    from datetime import datetime, timezone
+
+    from openpyxl import load_workbook
+
+    from app.models.loan_application import ApplicationStatus, LoanApplication, LoanType
+
+    h, contact_id = _setup()
+    db = SessionLocal()
+    try:
+        contact = db.get(Contact, contact_id)
+        owner = db.query(User).filter(User.tenant_id == contact.tenant_id).first()
+        db.add(LoanApplication(tenant_id=contact.tenant_id, user_id=owner.id, contact_id=contact_id, loan_type=LoanType.vehicle,
+                               amount=30000, status=ApplicationStatus.settled, approval_lender_name="Our Lender",
+                               settled_at=datetime(2024, 3, 1), created_at=datetime.now(timezone.utc)))
+        db.commit()
+    finally:
+        db.close()
+    sched_url = f"/api/commitment-schedules/contact/{contact_id}"
+    with TestClient(app) as tc:
+        tc.post(f"{sched_url}/lines", json={"lender_name": "Outside Bank", "amount": 5000, "contract_status": "paid_off"}, headers=h)
+        tc.post(f"{sched_url}/lines", json={"lender_name": "Live Bank", "amount": 8000}, headers=h)
+        sched = tc.get(sched_url, headers=h).json()
+        _, ours = _row(sched, "Our Lender")
+        sched = tc.patch(f"{sched_url}/lines/{ours['id']}", json={"contract_status": "refinanced"}, headers=h).json()
+
+        by_key = {s["key"]: s for s in sched["closed_sections"]}
+        assert [r["lender_name"] for r in by_key["ours"]["rows"]] == ["Our Lender"]
+        assert [r["lender_name"] for r in by_key["other"]["rows"]] == ["Outside Bank"]
+        assert by_key["ours"]["title"].startswith("Paid off")
+        assert sched["totals"]["amount"] == 8000
+
+        def cells(**params):
+            res = tc.get(f"{sched_url}/xlsx", params=params, headers=h)
+            assert res.status_code == 200, res.text
+            ws = load_workbook(io.BytesIO(res.content)).active
+            return [str(v) for row in ws.iter_rows(values_only=True) for v in row if v is not None]
+
+        plain = cells()
+        assert "Outside Bank" not in plain and "Our Lender" not in plain
+        for view in ("schedule", "ppsr"):
+            full = cells(include_closed="true", view=view)
+            assert any(v.startswith("PAID OFF — LOANS BY") for v in full)
+            assert "PAID OFF — LOANS BY OTHER BROKERS / DIRECT" in full
+            assert "Outside Bank" in full and "Our Lender" in full
+            assert any(v.startswith("Paid off ") for v in full) and any(v.startswith("Refinanced ") for v in full)

@@ -537,13 +537,29 @@ export default function CompanyDetail() {
         }
       />
 
-      {/* Entity profile — what a lender asks for first: the register details,
-          where the business has been, its accountant and its people. */}
+      {/* ABN Lookup — the register's current details beside its history, so
+          "how long, any cancellations, GST gaps, moves" reads in one place. */}
       <Card padding="none" className="overflow-hidden">
-        <div className="grid md:grid-cols-2 divide-y md:divide-y-0 divide-border">
-          <div className="divide-y divide-border md:border-r md:border-border">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-3.5">
+          <div className="min-w-0">
+            <h2 className="text-[15px] font-semibold text-foreground">ABN Lookup</h2>
+            <p className="mt-0.5 text-[12px] text-muted-foreground">
+              {!company.abn
+                ? 'No ABN on file'
+                : company.abr_checked_at
+                  ? `Australian Business Register · checked ${formatDate(company.abr_checked_at)}${company.abn_status ? '' : ' · not found on the register'}`
+                  : 'Not yet checked against the Australian Business Register'}
+            </p>
+          </div>
+          {company.abn && (
+            <Button variant="secondary" size="sm" loading={refreshingAbr} onClick={handleAbrRefresh}>
+              Refresh from ABR
+            </Button>
+          )}
+        </div>
+        <div className={`grid divide-y divide-border ${company.abn ? 'lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:divide-y-0 lg:divide-x' : ''}`}>
             <ProfilePanel
-              title="ABN details"
+              title="Current details"
               status={company.abn && company.abn_status
                 ? <StatusChip tone={abnActive ? 'ok' : 'warn'}>{company.abn_status}</StatusChip>
                 : null}
@@ -608,28 +624,23 @@ export default function CompanyDetail() {
                   <div className="flex justify-between gap-4"><dt className="text-muted-foreground">Registered location</dt><dd className="text-right">{abrLocation}</dd></div>
                 )}
               </dl>
-              {company.abn && (
-                <div className="mt-4 pt-3 border-t border-border flex items-center justify-between gap-3 text-[12px] text-muted-foreground">
-                  <span>
-                    {company.abr_checked_at
-                      ? `ABN Lookup checked ${formatDate(company.abr_checked_at)}${company.abn_status ? '' : ' · not found on the register'}`
-                      : 'Not yet checked against ABN Lookup'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleAbrRefresh}
-                    disabled={refreshingAbr}
-                    className="font-medium text-primary hover:underline disabled:opacity-50"
-                  >
-                    {refreshingAbr ? 'Refreshing…' : 'Refresh from ABR'}
-                  </button>
-                </div>
-              )}
             </ProfilePanel>
+            {company.abn && (
+              <ProfilePanel title="History">
+                <AbnHistory organizationId={company.id} abn={company.abn} refreshKey={abnHistoryKey} />
+              </ProfilePanel>
+            )}
+        </div>
+      </Card>
+
+      {/* Entity profile — where the business has been, its accountant and its people. */}
+      <Card padding="none" className="overflow-hidden">
+        <div className="grid md:grid-cols-2 divide-y md:divide-y-0 divide-border">
+          <div className="divide-y divide-border md:border-r md:border-border">
+            <AddressHistoryPanel company={company} onSaved={patchCompany} />
             <AccountantPanel company={company} onSaved={patchCompany} />
           </div>
           <div className="divide-y divide-border">
-            <AddressHistoryPanel company={company} onSaved={patchCompany} />
             <ProfilePanel
               title="Contacts"
               status={<span className="text-[12px] text-muted-foreground tabular-nums">{company.contacts.length}</span>}
@@ -674,8 +685,6 @@ export default function CompanyDetail() {
       </Card>
 
       <EntityNotes organizationId={company.id} onLoanNotes={() => setShowNotesHistory(true)} />
-
-      <AbnHistory organizationId={company.id} abn={company.abn} refreshKey={abnHistoryKey} />
 
       {isTrust && (
         <TrustStructureSection
