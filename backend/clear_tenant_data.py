@@ -29,7 +29,19 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sqlalchemy import Table, and_, delete, false, func, inspect, or_, select, update
+from sqlalchemy import (
+    ColumnElement,
+    Table,
+    and_,
+    delete,
+    false,
+    func,
+    inspect,
+    or_,
+    select,
+    tuple_,
+    update,
+)
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError
 
@@ -95,19 +107,38 @@ def stray(table: Table):
     return or_(table.c.tenant_id.is_(None), table.c.tenant_id.not_in(select(TABLES["tenants"].c.id)))
 
 
-def doomed(conn: Connection, table: Table, tenant_id: str):
-    """The WHERE for the rows of ``table`` that go."""
-    if table.name in KEEP:
-        return false()
-    mine = table.c.tenant_id == tenant_id
-    # With one tenant there is nobody else a stray row could belong to.
-    if is_only_tenant(conn):
-        mine = or_(mine, stray(table))
-    if table.name == "users":
-        return and_(mine, table.c.role == UserRole.client)
-    if table.name == "tracking_links":
-        return and_(mine, or_(table.c.kind != "referrer", table.c.referrer_id.is_(None)))
-    return mine
+def doomed_rows(conn: Connection, tenant_id: str) -> dict[str, ColumnElement[bool]]:
+    """{table: the WHERE for its rows that go}, for every table."""
+    only_tenant = is_only_tenant(conn)
+    where: dict[str, ColumnElement[bool]] = {}
+    for table in Base.metadata.sorted_tables:  # parents first
+        if table.name in KEEP:
+            where[table.name] = false()
+            continue
+        # Spelt out so a row with no tenant is a plain no, not SQL's "unknown".
+        mine = and_(table.c.tenant_id.isnot(None), table.c.tenant_id == tenant_id)
+        if only_tenant:
+            # There is nobody else a stray row could belong to.
+            mine = or_(mine, stray(table))
+        elif table.name in CLEAR:
+            # Some child rows were saved without a tenant (a quote's options, an
+            # application's brokers). They go with the record they hang off.
+            parents = [
+                col.in_(select(fk.column).where(where[fk.column.table.name]))
+                for col in table.c for fk in col.foreign_keys
+                if fk.column.table is not table and fk.column.table.name in CLEAR
+            ]
+            if parents:
+                pk = list(table.primary_key)
+                followers = conn.execute(select(*pk).where(stray(table), or_(*parents))).all()
+                if followers:
+                    mine = or_(mine, tuple_(*pk).in_([tuple(row) for row in followers]))
+        if table.name == "users":
+            mine = and_(mine, table.c.role == UserRole.client)
+        elif table.name == "tracking_links":
+            mine = and_(mine, or_(table.c.kind != "referrer", table.c.referrer_id.is_(None)))
+        where[table.name] = mine
+    return where
 
 
 def count(conn: Connection, table: Table, where=None) -> int:
@@ -118,32 +149,35 @@ def count(conn: Connection, table: Table, where=None) -> int:
 def preview(conn: Connection, tenant_id: str) -> dict[str, tuple[int, int]]:
     """{table: (rows that go, rows in the table)}"""
     check_tables(conn)
-    return {name: (count(conn, t, doomed(conn, t, tenant_id)), count(conn, t)) for name, t in sorted(TABLES.items())}
+    where = doomed_rows(conn, tenant_id)
+    return {name: (count(conn, t, where[name]), count(conn, t)) for name, t in sorted(TABLES.items())}
 
 
-def stray_rows(conn: Connection) -> dict[str, int]:
-    """Stray rows left alone because several tenants share the database."""
-    if is_only_tenant(conn):
-        return {}
-    found = {n: count(conn, TABLES[n], stray(TABLES[n])) for n in sorted(CLEAR)}
+def stray_rows(conn: Connection, tenant_id: str) -> dict[str, int]:
+    """Stray rows left alone: several tenants share the database, and nothing
+    ties these to a record of this one."""
+    where = doomed_rows(conn, tenant_id)
+    found = {n: count(conn, TABLES[n], and_(stray(TABLES[n]), ~where[n])) for n in sorted(CLEAR)}
     return {n: c for n, c in found.items() if c}
 
 
 def doomed_files(conn: Connection, tenant_id: str) -> list[str]:
+    where = doomed_rows(conn, tenant_id)
     paths: set[str] = set()
     for table in TABLES.values():
         for col in (table.c[c] for c in FILE_COLUMNS if c in table.c):
-            paths.update(conn.scalars(select(col).where(doomed(conn, table, tenant_id), col.isnot(None))))
+            paths.update(conn.scalars(select(col).where(where[table.name], col.isnot(None))))
     return sorted(paths - files_in_use(conn, tenant_id, after_clear=True))
 
 
 def files_in_use(conn: Connection, tenant_id: str, after_clear: bool = False) -> set[str]:
+    where = doomed_rows(conn, tenant_id) if after_clear else {}
     paths: set[str] = set()
     for table in TABLES.values():
         for col in (table.c[c] for c in FILE_COLUMNS if c in table.c):
             stmt = select(col).where(col.isnot(None))
             if after_clear:
-                stmt = stmt.where(~doomed(conn, table, tenant_id))
+                stmt = stmt.where(~where[table.name])
             paths.update(conn.scalars(stmt))
     return paths
 
@@ -152,7 +186,7 @@ def clear(conn: Connection, tenant_id: str) -> dict[str, int]:
     """Delete inside the caller's transaction. Raises if what is left isn't
     exactly what the preview said would be."""
     plan = preview(conn, tenant_id)
-    where = {name: doomed(conn, t, tenant_id) for name, t in TABLES.items()}
+    where = doomed_rows(conn, tenant_id)
 
     # Let go of doomed rows from rows that stay, and from each other within a table.
     for table in Base.metadata.sorted_tables:
@@ -244,11 +278,20 @@ def main(argv: list[str] | None = None) -> int:
             print(f"\n{sum(g for g, _ in plan.values())} records to delete, owning {len(files)} uploaded files.")
             users = TABLES["users"]
             staying = conn.execute(
-                select(users.c.role, func.count()).where(~doomed(conn, users, tenant_id)).group_by(users.c.role)
+                select(users.c.role, func.count())
+                .where(~doomed_rows(conn, tenant_id)["users"], or_(users.c.tenant_id == tenant_id, stray(users)))
+                .group_by(users.c.role)
             ).all()
             print("Logins kept: " + ", ".join(f"{n} {role.value}" for role, n in sorted(staying, key=lambda r: r[0].value)))
-            for name, n in stray_rows(conn).items():
-                print(f"Note: {n} rows in {name} belong to no current tenant and will be left alone.")
+            for other_id, other_slug in conn.execute(
+                select(tenants.c.id, tenants.c.slug).where(tenants.c.id != tenant_id).order_by(tenants.c.slug)
+            ):
+                apps = TABLES["loan_applications"]
+                print(f"Not touched: tenant {other_slug!r}, with "
+                      f"{count(conn, users, users.c.tenant_id == other_id)} logins and "
+                      f"{count(conn, apps, apps.c.tenant_id == other_id)} applications.")
+            for name, n in stray_rows(conn, tenant_id).items():
+                print(f"Note: {n} rows in {name} name no tenant and belong to nothing being cleared; left alone.")
 
         if not args.execute:
             print("\nPreview only — nothing was changed.")
