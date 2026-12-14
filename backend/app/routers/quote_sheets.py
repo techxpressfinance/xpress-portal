@@ -14,6 +14,7 @@ from app.models.quote_sheet import QuoteOption, QuoteSheet, QuoteSheetStatus, Qu
 from app.models.user import User
 from app.services.access_control import check_application_access
 from app.services.lender_pricing import apply_lender_pricing
+from app.services.quote_display import serialize_quote_sheet_for_client
 from app.services.quote_serializers import serialize_quote_option as _serialize_option, serialize_quote_sheet as _serialize
 from app.schemas.quote_sheet import (
     QuoteOptionCreate,
@@ -97,15 +98,10 @@ def list_quote_sheets(
         )
 
     sheets = query.order_by(QuoteSheet.version.desc()).all()
-    result = [_serialize(s) for s in sheets]
-
-    # Strip internal fields for clients
+    # Clients get the display choices only, never the desk's working
     if current_user.role.value == "client":
-        for r in result:
-            r["broker_notes"] = None
-            r["input_parameters"] = None
-
-    return result
+        return [serialize_quote_sheet_for_client(s) for s in sheets]
+    return [_serialize(s) for s in sheets]
 
 
 # ── Create ────────────────────────────────────────────────────────────
@@ -166,11 +162,9 @@ def get_quote_sheet(
     ):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Quote sheet not found")
 
-    result = _serialize(sheet)
     if current_user.role.value == "client":
-        result["broker_notes"] = None
-        result["input_parameters"] = None
-    return result
+        return serialize_quote_sheet_for_client(sheet)
+    return _serialize(sheet)
 
 
 # ── Update ────────────────────────────────────────────────────────────

@@ -24,6 +24,7 @@ from app.schemas.quote_sheet import (
 from app.services.activity_log import log_activity
 from app.services.email import send_quote_sheet_email
 from app.services.lender_pricing import apply_lender_pricing
+from app.services.quote_display import client_repayments, parse_params, repayment_range
 from app.services.quote_serializers import serialize_quote_option as _serialize_option, serialize_quote_sheet as _serialize
 from app.services.tenant_scope import get_in_tenant, get_tenant_id
 
@@ -352,17 +353,9 @@ def send_standalone_quote_email(
         )
 
     # Build the quote summary for the email
-    import json
-    input_params = None
-    if sheet.input_parameters:
-        try:
-            input_params = json.loads(sheet.input_parameters)
-        except (json.JSONDecodeError, TypeError):
-            pass
-
-    asset_description = "Asset"
-    if input_params and "asset_description" in input_params:
-        asset_description = input_params["asset_description"]
+    input_params = parse_params(sheet.input_parameters)
+    asset_description = input_params.get("asset_description", "Asset")
+    range_delta = repayment_range(input_params)
 
     # Filter options by selected terms if specified
     options = sheet.options
@@ -381,11 +374,16 @@ def send_standalone_quote_email(
         if has_balloon:
             match = re.search(r"\(([^)]*Balloon[^)]*)\)", opt.lender_name or "")
             balloon_label = f" ({match.group(1)})" if match else " (Balloon)"
+        repayments = client_repayments(
+            float(opt.repayment_monthly) if opt.repayment_monthly else 0,
+            float(opt.repayment_weekly) if opt.repayment_weekly else 0,
+            range_delta,
+        )
         summary_rows.append({
             "term": f"{term_label}{balloon_label}",
             "loan_amount": float(opt.loan_amount) if opt.loan_amount else 0,
-            "monthly": float(opt.repayment_monthly) if opt.repayment_monthly else 0,
-            "weekly": float(opt.repayment_weekly) if opt.repayment_weekly else 0,
+            "monthly": repayments["monthly"],
+            "weekly": repayments["weekly"],
             "balloon": float(opt.balloon_residual) if opt.balloon_residual else 0,
         })
 
@@ -396,6 +394,7 @@ def send_standalone_quote_email(
         sheet_title=sheet.title or f"Quote Sheet v{sheet.version}",
         asset_description=asset_description,
         summary_rows=summary_rows,
+        show_weekly=input_params.get("show_weekly") is not False,
     )
 
     # Update recipient info on the sheet

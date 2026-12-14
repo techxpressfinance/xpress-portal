@@ -269,6 +269,8 @@ export interface LoanApplication {
   client_signed_at?: string | null;
   // Broker-selected sections the client may complete (JSON array string; null = all)
   client_sections?: string | null;
+  /** Sections last chosen for the lender's copy of the PDF (lib/lenderCopy.ts). */
+  lender_copy_sections?: string | null;
   // True when the client user record exists but hasn't been invited yet
   client_account_pending?: boolean;
   // Set when broker has sent the client their setup/invite email
@@ -1627,6 +1629,7 @@ export interface QuoteInputParameters {
   show_interest_rate?: boolean;        // show interest rate to client (default: hidden)
   show_total_interest?: boolean;       // show total interest to client (default: visible)
   show_weekly?: boolean;               // show weekly repayment on quote sheet (default: visible)
+  lender_correction?: number;          // ±$ a month added to every repayment so it matches the lender's own figure
   repayment_range?: number;            // show client a ±$ range instead of exact repayment
   show_preferred_option?: boolean;     // show a highlighted "recommended for you" callout
   preferred_term?: number;             // term (months) of the preferred option, e.g. 60
