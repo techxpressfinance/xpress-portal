@@ -7,9 +7,13 @@ from sqlalchemy import insert, select, text
 import clear_tenant_data as ctd
 from app.database import Base, SessionLocal, engine
 from app.models import Contact, Lender, Tenant, User
+from app.models.application_broker import ApplicationBroker
 from app.models.document import DocType, Document
 from app.models.ledger import LedgerSettings
 from app.models.loan_application import LoanApplication, LoanType
+from app.models.quote_sheet import QuoteOption, QuoteSheet
+from app.models.service_request import ServiceRequest
+from app.models.service_request_broker import ServiceRequestBroker
 from app.models.tracking_link import TrackingLink
 from app.models.user import UserRole
 
@@ -37,6 +41,16 @@ def _desk(db, label):
     db.add(clone)
     db.add(Document(tenant_id=tenant.id, application_id=first.id, doc_type=next(iter(DocType)),
                     original_filename="id.pdf", file_path=f"uploads/{slug}-id.pdf"))
+    # Saved without a tenant, as some child rows are in production.
+    quote = QuoteSheet(tenant_id=tenant.id, application_id=first.id, version=1, created_by_id=users["broker"].id)
+    request = ServiceRequest(tenant_id=tenant.id, client_id=users["client"].id, request_type="Payout")
+    db.add_all([quote, request])
+    db.flush()
+    db.add_all([
+        QuoteOption(quote_sheet_id=quote.id, lender_name="5 Year"),
+        ApplicationBroker(application_id=first.id, broker_id=users["broker"].id),
+        ServiceRequestBroker(service_request_id=request.id, broker_id=users["broker"].id),
+    ])
     db.add(LedgerSettings(tenant_id=tenant.id, owner_user_id=users["admin"].id))
     for kind, target in (("referrer", {"referrer_id": users["referrer"].id}), ("deal", {"application_id": first.id})):
         db.add(TrackingLink(tenant_id=tenant.id, kind=kind, token="t", token_hash=uuid.uuid4().hex, **target))
@@ -46,10 +60,8 @@ def _desk(db, label):
 
 @pytest.fixture
 def desks():
-    db = SessionLocal()
-    out = _desk(db, "a"), _desk(db, "b")
-    db.close()
-    return out
+    with SessionLocal() as db:
+        return _desk(db, "a"), _desk(db, "b")
 
 
 def _rows(conn, tenant_id):
@@ -136,13 +148,47 @@ def test_stray_rows_go_only_when_there_is_one_tenant(desks):
         admin = conn.scalar(select(users.c.id).where(users.c.tenant_id == a, users.c.role == UserRole.admin))
         conn.execute(insert(activity).values(tenant_id=None, user_id=admin, action="x", entity_type="contact", entity_id="x"))
         before = ctd.count(conn, activity, ctd.stray(activity))
-        assert before and ctd.stray_rows(conn)["activity_logs"] == before
+        assert before and ctd.stray_rows(conn, a)["activity_logs"] == before
         ctd.clear(conn, a)
         assert ctd.count(conn, activity, ctd.stray(activity)) == before
         # Now as if this were the only tenant.
         if engine.dialect.name == "sqlite":
             conn.execute(tenants.delete().where(tenants.c.id != a))
-            assert ctd.stray_rows(conn) == {}
+            assert ctd.stray_rows(conn, a) == {}
             ctd.clear(conn, a)
             assert ctd.count(conn, activity) == 0
             assert ctd.count(conn, ctd.TABLES["contacts"]) == 0
+
+
+def test_children_without_a_tenant_go_with_their_parent(desks):
+    (a, _), (b, _) = desks
+    children = {"quote_options": ("quote_sheet_id", "quote_sheets"),
+                "application_brokers": ("application_id", "loan_applications"),
+                "service_request_brokers": ("service_request_id", "service_requests")}
+
+    def left(conn, tenant_id):
+        out = {}
+        for name, (col, parent) in children.items():
+            t, p = ctd.TABLES[name], ctd.TABLES[parent]
+            out[name] = conn.execute(t.join(p, t.c[col] == p.c.id).select().where(
+                t.c.tenant_id.is_(None), p.c.tenant_id == tenant_id)).all()
+        return {n: len(rows) for n, rows in out.items()}
+
+    one_each = dict.fromkeys(children, 1)
+    with engine.begin() as conn:
+        assert left(conn, a) == left(conn, b) == one_each
+        total = {n: ctd.count(conn, ctd.TABLES[n]) for n in children}
+        plan = ctd.preview(conn, a)
+        assert {n: plan[n][0] for n in children} == one_each
+        ctd.clear(conn, a)
+        # Counted directly: the parents are gone, so a join would hide a leftover.
+        assert {n: total[n] - ctd.count(conn, ctd.TABLES[n]) for n in children} == one_each
+        assert left(conn, b) == one_each
+
+
+def test_preview_names_the_other_tenants(desks, capsys):
+    (_, slug), (_, other) = desks
+    assert ctd.main(["--tenant-slug", slug]) == 0
+    out = capsys.readouterr().out
+    assert f"tenant '{other}', with 4 logins and 2 applications" in out
+    assert "Logins kept: 1 admin, 1 broker, 1 referrer" in out
