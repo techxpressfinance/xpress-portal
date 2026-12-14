@@ -1,7 +1,8 @@
 import type { CSSProperties, ReactNode } from 'react';
 import type { QuoteSheet, QuoteOption } from '../types';
 import { migrateQuoteParams, termLabel } from '../lib/quoteTerms';
-import { FEE_KEYS, financedState, isFeeFinanced, type FeeKey, type FeeOptionInputs } from '../lib/feeOptions';
+import { FEE_KEYS, financedState, isBrokerageFinanced, isFeeFinanced, type FeeKey, type FeeOptionInputs } from '../lib/feeOptions';
+import { quoteRanges, rangeDeltaOf, type QuoteRanges, type Range } from '../lib/quoteRange';
 
 interface QuoteSheetComparisonProps {
   quoteSheet: QuoteSheet;
@@ -30,6 +31,24 @@ const fmtPercent = (v: number | null) => {
   if (v === null || v === undefined) return '—';
   return `${Number(v).toFixed(2)}%`;
 };
+
+/** "+$2.50 / month" — the sign always shown. */
+const fmtCorrection = (v: number) =>
+  `${v < 0 ? '−' : '+'}$${Math.abs(v).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / month`;
+
+// One figure, or "lo – hi" when the client is shown a range. Each end stays
+// unbroken but the pair may wrap, so a range never overflows a narrow column.
+function Figure({ v, range, percent = false }: { v: number | null; range: Range | null; percent?: boolean }) {
+  const show = (n: number | null) => (percent ? <>{fmtPercent(n)}</> : <Money v={n} />);
+  if (!range) return show(v);
+  if (range.lo === range.hi) return show(range.lo);
+  return (
+    <>
+      <span style={{ whiteSpace: 'nowrap' }}>{show(range.lo)} –</span>{' '}
+      <span style={{ whiteSpace: 'nowrap' }}>{show(range.hi)}</span>
+    </>
+  );
+}
 
 // Newton-Raphson RATE solver — mirrors Excel RATE()
 function rateNR(nper: number, pmt: number, pv: number, fv = 0, type: 0 | 1 = 0, guess = 0.01): number {
@@ -156,7 +175,7 @@ const TERM_ACCENTS = [
 ];
 
 // ── On-screen term block ────────────────────────────────────────────
-function TermBlock({ group, accent, isClientView, showInterestRate, showTotalInterest, showWeekly, assetDescription, paymentType }: { group: TermGroup; accent: string; isClientView: boolean; showInterestRate: boolean; showTotalInterest: boolean; showWeekly: boolean; assetDescription: string; paymentType: string }) {
+function TermBlock({ group, accent, isClientView, showInterestRate, showTotalInterest, showWeekly, assetDescription, paymentType, rangesFor }: { group: TermGroup; accent: string; isClientView: boolean; showInterestRate: boolean; showTotalInterest: boolean; showWeekly: boolean; assetDescription: string; paymentType: string; rangesFor: (opt: QuoteOption) => QuoteRanges }) {
   const { termMonths } = group;
   const cols = termColumns(group);
   const wide = cols.length > 2;
@@ -169,6 +188,7 @@ function TermBlock({ group, accent, isClientView, showInterestRate, showTotalInt
     // Client sees: asset price - deposit + fees (no brokerage commission)
     const clientLoanAmount = (opt.purchase_price ?? 0) - (opt.deposit ?? 0) + (opt.establishment_fee ?? 0) + (opt.application_fee ?? 0);
     const allUpRate = opt.client_interest_rate ?? computeAllUpRate(opt, paymentType);
+    const ranges = rangesFor(opt);
 
     return (
       <div className="flex-1 w-full min-w-0">
@@ -193,18 +213,18 @@ function TermBlock({ group, accent, isClientView, showInterestRate, showTotalInt
               color={accent}
             />
           )}
-          <Row label="Repayments (month)" value={<Money v={opt.repayment_monthly} />} bold color={accent} />
+          <Row label="Repayments (month)" value={<Figure v={opt.repayment_monthly} range={ranges.monthly} />} wrap={!!ranges.monthly} bold color={accent} />
           {!isClientView && (
             <Row label="Rate of Interest" value={fmtPercent(opt.interest_rate)} color={accent} />
           )}
           {allUpRate != null && (!isClientView || showInterestRate) && (
-            <Row label={isClientView ? 'Interest Rate' : 'All Up Interest Rate'} value={fmtPercent(allUpRate)} color={accent} />
+            <Row label={isClientView ? 'Interest Rate' : 'All Up Interest Rate'} value={<Figure v={allUpRate} range={ranges.rate} percent />} wrap={!!ranges.rate} color={accent} />
           )}
           {showWeekly && (
-            <Row label="Weekly Equivalent" value={<Money v={opt.repayment_weekly} />} color={accent} />
+            <Row label="Weekly Equivalent" value={<Figure v={opt.repayment_weekly} range={ranges.weekly} />} wrap={!!ranges.weekly} color={accent} />
           )}
           {(!isClientView || showTotalInterest) && (
-            <Row label="Total Interest (over term)" value={<Money v={opt.total_interest} />} bold color={accent} />
+            <Row label="Total Interest (over term)" value={<Figure v={opt.total_interest} range={ranges.totalInterest} />} wrap={!!ranges.totalInterest} bold color={accent} />
           )}
 
         </div>
@@ -231,12 +251,12 @@ function TermBlock({ group, accent, isClientView, showInterestRate, showTotalInt
   );
 }
 
-function Row({ label, value, bold, color }: { label: string; value: ReactNode; bold?: boolean; color?: string }) {
+function Row({ label, value, bold, color, wrap }: { label: string; value: ReactNode; bold?: boolean; color?: string; wrap?: boolean }) {
   return (
     <div className="flex w-full items-start justify-between py-1.5 border-b border-border/30 last:border-0">
       <div className={`text-[12px] leading-tight w-[60%] pr-2 break-words ${bold ? 'text-foreground font-semibold' : 'text-muted-foreground'}`}>{label}</div>
       <div
-        className={`text-[12.5px] tabular-nums whitespace-nowrap text-right w-[40%] pl-2 ${bold ? 'font-semibold' : 'font-medium'} ${color ? '' : 'text-foreground'}`}
+        className={`text-[12.5px] tabular-nums ${wrap ? '' : 'whitespace-nowrap'} text-right w-[40%] pl-2 ${bold ? 'font-semibold' : 'font-medium'} ${color ? '' : 'text-foreground'}`}
         style={color ? { color } : undefined}
       >{value}</div>
     </div>
@@ -265,6 +285,7 @@ function parseInputParams(quoteSheet: QuoteSheet) {
       brokeragePercent: params.brokerage_percent ?? null,
       interestRate: params.interest_rate ?? null,
       monthlyAccountFee: params.monthly_account_fee ?? 0,
+      lenderCorrection: Number(params.lender_correction) || 0,
       // Every fee financed? A fee paid up front is listed for the client.
       feesFinanced: financedState(feeInputs) === 'all',
       upfrontFees: Object.fromEntries(FEE_KEYS.map((k) => [k, isFeeFinanced(feeInputs, k) ? 0 : (feeInputs[k] || 0)])) as Record<FeeKey, number>,
@@ -272,7 +293,10 @@ function parseInputParams(quoteSheet: QuoteSheet) {
       showInterestRate: (params.show_interest_rate as boolean | undefined) ?? false,
       showTotalInterest: (params.show_total_interest as boolean | undefined) ?? true,
       showWeekly: (params.show_weekly as boolean | undefined) ?? true,
-      repaymentRange: (params.repayment_range as number | undefined) ?? null,
+      repaymentRange: rangeDeltaOf(params.repayment_range),
+      brokerageFinanced: isBrokerageFinanced({ ...feeInputs, brokerage_financed: params.brokerage_financed }),
+      // A lease's stored balloon includes its GST.
+      balloonGstPercent: params.facility_type === 'lease' ? Number(params.gst_percent ?? 10) : 0,
       showPreferredOption: (params.show_preferred_option as boolean | undefined) ?? false,
       preferredTerm: (params.preferred_term as number | undefined) ?? null,
       preferredBalloon: (params.preferred_balloon as boolean | undefined) ?? false,
@@ -314,6 +338,15 @@ export default function QuoteSheetComparison({
   const preferredBalloonIndex = parsedParams?.preferredBalloonIndex ?? 0;
   const lenderName = parsedParams?.lenderName ?? null;
 
+  // Client interest rate or computed all-up rate
+  const rate = (opt: QuoteOption) => opt.client_interest_rate ?? computeAllUpRate(opt, paymentType);
+  // Broker-configured ±$ — only ever on the client's copy.
+  const rangeDelta = isClientView ? (parsedParams?.repaymentRange ?? null) : null;
+  const rangesFor = (opt: QuoteOption) => quoteRanges(opt, rangeDelta, rate(opt), {
+    brokerageFinanced: parsedParams?.brokerageFinanced ?? true,
+    balloonGstPercent: parsedParams?.balloonGstPercent ?? 0,
+  });
+
   // Filter terms for client view / PDF if selected_terms is set
   const termGroups = (isClientView || isPdfExport) && selectedTerms
     ? allTermGroups.filter(g => selectedTerms.includes(g.termMonths))
@@ -346,9 +379,6 @@ export default function QuoteSheetComparison({
     // Primary option per group: no-balloon preferred
     const prim = (g: TermGroup): QuoteOption => (g.noBalloon ?? g.balloons[0])!;
 
-    // Client interest rate or computed all-up rate
-    const rate = (opt: QuoteOption) => opt.client_interest_rate ?? computeAllUpRate(opt, paymentType);
-
     // Recommended column: use is_recommended flag if set on any option
     // Preferred option (broker-selected term + balloon choice). Only surfaced
     // when the toggle is on and the chosen term is among the shown terms.
@@ -369,15 +399,6 @@ export default function QuoteSheetComparison({
       }
       return null;
     })();
-
-    // Repayment range delta (broker-configured ±$ shown to client)
-    const rangeDelta = isClientView ? (parsedParams?.repaymentRange ?? null) : null;
-
-    // Repayment range for client view when a delta is set, else null (exact amount shown)
-    const fmtRepaymentClient = (v: number | null): { lo: number; hi: number } | null => {
-      if (v == null || rangeDelta == null) return null;
-      return { lo: Math.max(0, v - rangeDelta), hi: v + rangeDelta };
-    };
 
     // Long-form date for the hero ("23 June 2026")
     const quoteDate = new Date().toLocaleDateString('en-AU', { day: 'numeric', month: 'long', year: 'numeric' });
@@ -629,20 +650,6 @@ export default function QuoteSheetComparison({
               (o.purchase_price ?? 0) - (o.deposit ?? 0) + (o.establishment_fee ?? 0) + (o.application_fee ?? 0);
             const showRateRow = (!isClientView || showInterestRate) && cols.some(c => rate(c.opt) != null);
 
-            const renderMonthly = (o: QuoteOption): ReactNode => {
-              const rng = fmtRepaymentClient(o.repayment_monthly);
-              // A range ("lo – hi") is too wide for a dual-column cell. Keep each
-              // amount unbreakable but allow the pair to wrap to two lines so it
-              // never overflows into the neighbouring column.
-              if (rng) return (
-                <>
-                  <span style={{ whiteSpace: 'nowrap' }}><Money v={rng.lo} /> –</span>{' '}
-                  <span style={{ whiteSpace: 'nowrap' }}><Money v={rng.hi} /></span>
-                </>
-              );
-              return <Money v={o.repayment_monthly} />;
-            };
-
             const tableRows: { label: string; bold?: boolean; wrap?: boolean; render: (o: QuoteOption) => ReactNode }[] = [
               ...(!isClientView ? [
                 { label: `${assetDescription} price`, render: (o: QuoteOption) => <Money v={o.purchase_price} /> },
@@ -650,9 +657,9 @@ export default function QuoteSheetComparison({
               ] : []),
               { label: 'Amount financed', render: o => <Money v={isClientView ? clientAmt(o) : o.loan_amount} /> },
               ...(!isClientView ? [{ label: 'Balloon', render: (o: QuoteOption) => <Money v={o.balloon_residual ?? 0} /> }] : []),
-              { label: 'Monthly repayment', bold: true, wrap: true, render: renderMonthly },
+              { label: 'Monthly repayment', bold: true, wrap: true, render: o => <Figure v={o.repayment_monthly} range={rangesFor(o).monthly} /> },
               ...(showWeekly
-                ? [{ label: 'Weekly equivalent', render: (o: QuoteOption) => <Money v={o.repayment_weekly} /> }]
+                ? [{ label: 'Weekly equivalent', wrap: true, render: (o: QuoteOption) => <Figure v={o.repayment_weekly} range={rangesFor(o).weekly} /> }]
                 : []),
               ...(!isClientView
                 ? [{ label: 'Rate of interest', render: (o: QuoteOption) => fmtPercent(o.interest_rate) }]
@@ -660,11 +667,12 @@ export default function QuoteSheetComparison({
               ...(showRateRow
                 ? [{
                     label: isClientView ? 'Interest rate' : 'All-up interest rate',
-                    render: (o: QuoteOption) => fmtPercent(rate(o)),
+                    wrap: true,
+                    render: (o: QuoteOption) => <Figure v={rate(o)} range={rangesFor(o).rate} percent />,
                   }]
                 : []),
               ...((!isClientView || showTotalInterest)
-                ? [{ label: 'Total interest', bold: true, render: (o: QuoteOption) => <Money v={o.total_interest} /> }]
+                ? [{ label: 'Total interest', bold: true, wrap: true, render: (o: QuoteOption) => <Figure v={o.total_interest} range={rangesFor(o).totalInterest} /> }]
                 : []),
             ];
 
@@ -770,17 +778,18 @@ export default function QuoteSheetComparison({
           const amtFin = isClientView
             ? (o.purchase_price ?? 0) - (o.deposit ?? 0) + (o.establishment_fee ?? 0) + (o.application_fee ?? 0)
             : o.loan_amount;
-          const rng = fmtRepaymentClient(o.repayment_monthly);
-          const monthly: ReactNode = rng
-            ? <><Money v={rng.lo} /> – <Money v={rng.hi} /></>
-            : <Money v={o.repayment_monthly} />;
-          // Third metric: balloon if present, else weekly (when shown), else
-          // fall back to total interest so the callout keeps three columns.
+          const ranges = rangesFor(o);
+          const monthly = <Figure v={o.repayment_monthly} range={ranges.monthly} />;
+          // Third metric: balloon if present, else weekly, else total interest —
+          // each only where the client is meant to see it. The term is the
+          // fallback that keeps the callout at three columns.
           const thirdMetric = balloonAmt > 0 && !isClientView
             ? { label: `Balloon at Month ${o.loan_term_months ?? preferredGroup.termMonths}`, value: <Money v={balloonAmt} /> }
             : showWeekly
-              ? { label: 'Weekly Equivalent', value: <Money v={o.repayment_weekly} /> }
-              : { label: 'Total Interest', value: <Money v={o.total_interest} /> };
+              ? { label: 'Weekly Equivalent', value: <Figure v={o.repayment_weekly} range={ranges.weekly} /> }
+              : isClientView && !showTotalInterest
+              ? { label: 'Term', value: `${preferredGroup.termMonths} months` }
+              : { label: 'Total Interest', value: <Figure v={o.total_interest} range={ranges.totalInterest} /> };
           const metrics: { label: string; value: ReactNode }[] = [
             { label: 'Monthly Repayment', value: monthly },
             { label: isClientView ? 'Amount Financed' : 'Principal Financed', value: <Money v={amtFin} /> },
@@ -899,6 +908,9 @@ export default function QuoteSheetComparison({
                 )}
                 {parsedParams.interestRate != null && (
                   <tr><td style={lbl}>Lender's rate</td><td style={val}>{fmtPercent(parsedParams.interestRate)}</td></tr>
+                )}
+                {parsedParams.lenderCorrection !== 0 && (
+                  <tr><td style={lbl}>Lender correction</td><td style={val}>{fmtCorrection(parsedParams.lenderCorrection)}</td></tr>
                 )}
                 {parsedParams.brokeragePercent != null && (
                   <tr><td style={lbl}>Brokerage %</td><td style={val}>{Number(parsedParams.brokeragePercent).toFixed(2)}%</td></tr>
@@ -1027,7 +1039,7 @@ export default function QuoteSheetComparison({
             {row.map(group => {
               const { accent } = TERM_ACCENTS[termGroups.indexOf(group) % TERM_ACCENTS.length];
               return (
-                <TermBlock key={group.termMonths} group={group} accent={accent} isClientView={isClientView} showInterestRate={showInterestRate} showTotalInterest={showTotalInterest} showWeekly={showWeekly} assetDescription={assetDescription} paymentType={paymentType} />
+                <TermBlock key={group.termMonths} group={group} accent={accent} isClientView={isClientView} showInterestRate={showInterestRate} showTotalInterest={showTotalInterest} showWeekly={showWeekly} assetDescription={assetDescription} paymentType={paymentType} rangesFor={rangesFor} />
               );
             })}
           </div>
@@ -1076,6 +1088,9 @@ export default function QuoteSheetComparison({
           )}
           {parsedParams.interestRate != null && (
             <Row label="Lender's Rate" value={fmtPercent(parsedParams.interestRate)} />
+          )}
+          {parsedParams.lenderCorrection !== 0 && (
+            <Row label="Lender Correction" value={fmtCorrection(parsedParams.lenderCorrection)} />
           )}
           {parsedParams.brokeragePercent != null && (
             <Row label="Brokerage %" value={`${Number(parsedParams.brokeragePercent).toFixed(2)}%`} />

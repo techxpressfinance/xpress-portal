@@ -44,6 +44,13 @@ SECTION_KEYS = (
     "identification", "contact", "living", "income", "assets", "liabilities", "emergency",
 )
 ALLOWED_SECTIONS = set(SECTION_KEYS)
+
+# What the desk can put in the lender's copy of the application PDF. Must mirror
+# LENDER_COPY_SECTIONS in frontend/src/lib/lenderCopy.ts.
+LENDER_COPY_SECTIONS = (
+    "loan_details", "business", "personal", "employment", "income", "expenses",
+    "financial_position", "references", "declarations", "documents",
+)
 from app.services.application_status import change_application_status
 from app.services.approval_conditions import (
     add_conditions,
@@ -498,6 +505,8 @@ _CLONE_RESET_COLUMNS = frozenset({
     "approval_lender_name", "approval_lender_id",
     # Who the asset is bought from is this deal's, not the clone's
     "sale_type",
+    # What this deal's lender was sent
+    "lender_copy_sections",
 })
 
 #: Party columns set explicitly or deliberately dropped when cloning a director /
@@ -1478,6 +1487,43 @@ def set_client_sections(
     selected = [s for s in SECTION_KEYS if s in chosen]
     application.client_sections = json.dumps(selected)
     log_activity(db, current_user.id, "client_sections_set", "application", app_id, {"sections": selected}, tenant_id=tenant_id)
+    db.commit()
+    db.refresh(application, attribute_names=["user"])
+    return _app_with_user(application, db, viewer=current_user)
+
+
+class LenderCopySectionsUpdate(BaseModel):
+    sections: list[str]
+
+
+@router.patch("/{app_id}/lender-copy-sections", response_model=LoanApplicationOut)
+def set_lender_copy_sections(
+    app_id: str,
+    data: LenderCopySectionsUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role("admin", "broker")),
+    tenant_id: str = Depends(get_tenant_id),
+):
+    """Remember which sections go in the lender's copy of the PDF (any status)."""
+    chosen = set(data.sections)
+    invalid = chosen - set(LENDER_COPY_SECTIONS)
+    if invalid:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Unknown sections: {sorted(invalid)}")
+    if not chosen:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Choose at least one section")
+
+    application = db.query(LoanApplication).filter(
+        LoanApplication.id == app_id,
+        LoanApplication.tenant_id == tenant_id,
+        LoanApplication.deleted_at.is_(None),
+    ).first()
+    if not application:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found")
+    check_application_access(application, current_user, db=db)
+
+    selected = [s for s in LENDER_COPY_SECTIONS if s in chosen]
+    application.lender_copy_sections = json.dumps(selected)
+    log_activity(db, current_user.id, "lender_copy_sections_set", "application", app_id, {"sections": selected}, tenant_id=tenant_id)
     db.commit()
     db.refresh(application, attribute_names=["user"])
     return _app_with_user(application, db, viewer=current_user)

@@ -129,6 +129,7 @@ export const ACTION_LABELS: Record<string, string> = {
   broker_group_assigned: 'Assigned broker group',
   client_invite_sent: 'Sent client invite',
   client_sections_set: 'Set client form sections',
+  lender_copy_sections_set: 'Chose what goes in the lender copy',
   analysis_triggered: 'Analysis triggered',
   application_reconciled: 'Reconciled application',
   lead_submitted: 'Submitted lead',

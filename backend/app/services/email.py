@@ -503,13 +503,23 @@ def send_quote_sheet_email(
     sheet_title: str,
     asset_description: str,
     summary_rows: list[dict],
+    show_weekly: bool = True,
 ) -> None:
-    """Send a quote sheet summary via email. Non-blocking."""
+    """Send a quote sheet summary via email. Non-blocking.
+
+    Each row's ``monthly`` and ``weekly`` are (low, high) pairs — the same figure
+    twice when the quote shows exact repayments."""
     if not EMAIL_ENABLED:
         logger.debug("Email not configured, skipping quote sheet email for %s", to_email)
         return
 
     subject = f"Your Quote — {sheet_title} - Xpress Finance"
+
+    def repayment(pair: tuple[float, float], suffix: str = "") -> str:
+        low, high = pair
+        if not high:
+            return ""
+        return f"${high:,.2f}{suffix}" if low == high else f"${low:,.2f} – ${high:,.2f}{suffix}"
 
     # Build plain-text summary
     lines = [f"Dear {to_name or 'Client'},", "", f"{sender_name} from Xpress Finance has prepared a finance quote for you.", ""]
@@ -518,9 +528,8 @@ def send_quote_sheet_email(
     lines.append(f"Quote: {sheet_title}")
     lines.append("")
     for row in summary_rows:
-        monthly_str = f"${row['monthly']:,.2f}/mo" if row.get("monthly") else ""
-        weekly_str = f"${row['weekly']:,.2f}/wk" if row.get("weekly") else ""
-        lines.append(f"  {row['term']}: {monthly_str}  {weekly_str}")
+        weekly_str = repayment(row["weekly"], "/wk") if show_weekly else ""
+        lines.append(f"  {row['term']}: {repayment(row['monthly'], '/mo')}  {weekly_str}".rstrip())
     lines.append("")
     lines.append("Please contact us to discuss these options further.")
     lines.append("")
@@ -531,17 +540,26 @@ def send_quote_sheet_email(
     # Build HTML rows
     table_rows_html = ""
     for row in summary_rows:
-        monthly_str = f"${row['monthly']:,.2f}" if row.get("monthly") else "—"
-        weekly_str = f"${row['weekly']:,.2f}" if row.get("weekly") else "—"
+        monthly_str = repayment(row["monthly"]) or "—"
+        weekly_cell = (
+            f'<td style="padding: 10px 16px; text-align: right; color: #374151;">{repayment(row["weekly"]) or "—"}</td>'
+            if show_weekly else ""
+        )
         balloon_str = f"${row['balloon']:,.2f}" if row.get("balloon") else "$0.00"
         table_rows_html += f"""
             <tr style="border-bottom: 1px solid #e5e7eb;">
                 <td style="padding: 10px 16px; font-weight: 600; color: #1a1a1a;">{_esc(row['term'])}</td>
                 <td style="padding: 10px 16px; text-align: right; font-weight: 700; color: #2563eb;">{monthly_str}</td>
-                <td style="padding: 10px 16px; text-align: right; color: #374151;">{weekly_str}</td>
+                {weekly_cell}
                 <td style="padding: 10px 16px; text-align: right; color: #6b7280;">{balloon_str}</td>
             </tr>
         """
+
+    weekly_head = (
+        '<th style="padding: 10px 16px; text-align: right; font-size: 12px; font-weight: 600; color: #71717a; '
+        'text-transform: uppercase; letter-spacing: 0.5px;">Weekly</th>'
+        if show_weekly else ""
+    )
 
     asset_line = ""
     if asset_description and asset_description != "Asset":
@@ -563,7 +581,7 @@ def send_quote_sheet_email(
                 <tr style="background-color: #f4f4f5;">
                     <th style="padding: 10px 16px; text-align: left; font-size: 12px; font-weight: 600; color: #71717a; text-transform: uppercase; letter-spacing: 0.5px;">Term</th>
                     <th style="padding: 10px 16px; text-align: right; font-size: 12px; font-weight: 600; color: #71717a; text-transform: uppercase; letter-spacing: 0.5px;">Monthly</th>
-                    <th style="padding: 10px 16px; text-align: right; font-size: 12px; font-weight: 600; color: #71717a; text-transform: uppercase; letter-spacing: 0.5px;">Weekly</th>
+                    {weekly_head}
                     <th style="padding: 10px 16px; text-align: right; font-size: 12px; font-weight: 600; color: #71717a; text-transform: uppercase; letter-spacing: 0.5px;">Balloon</th>
                 </tr>
             </thead>

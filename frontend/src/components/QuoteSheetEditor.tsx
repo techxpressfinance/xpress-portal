@@ -211,6 +211,8 @@ type Scenario = {
   monthlyRepayment: number; // net + stamp + GST + account fee
   weeklyRepayment: number;
   fortnightlyRepayment: number;
+  /** The monthly repayment the formula gives, before any lender correction. */
+  calculatedMonthly: number;
   totalInterest: number;
   totalAnnual: number;
   totalOverTerm: number;
@@ -224,6 +226,17 @@ function generateScenarios(inputs: QuoteInputParameters): Scenario[] {
   const isAdvance = inputs.payment_type === 'advance';
   const sdRate = stampDutyRate(inputs);
   const isLease = inputs.facility_type === 'lease';
+  const gstRate = isLease ? inputs.gst_percent / 100 : 0;
+  const correction = inputs.lender_correction ?? 0;
+
+  // Rental → stamp duty (HP/Lease — Excel B41) → GST (Lease only — Excel B43)
+  // → plus the monthly account fee.
+  const monthlyFromRental = (netRental: number) => {
+    const stampDuty = fmt2(netRental * sdRate);
+    const rentalSubTotal = netRental + stampDuty;
+    const gst = fmt2(rentalSubTotal * gstRate);
+    return { stampDuty, gst, monthly: fmt2(fmt2(rentalSubTotal + gst) + inputs.monthly_account_fee) };
+  };
 
   const scenarios: Scenario[] = [];
 
@@ -252,24 +265,26 @@ function generateScenarios(inputs: QuoteInputParameters): Scenario[] {
         netRental = -pmt(periodRate, months - 1, amountFinanced * (1 + monthlyRate), -balloon, 1);
       }
       netRental = fmt2(netRental);
+      const calculatedMonthly = monthlyFromRental(netRental).monthly;
+
+      // The lender's system can land a few dollars either side of the formula.
+      // The correction moves the repayment itself; the rental behind it is
+      // worked back (as lender pricing does for a typed repayment) so the
+      // breakdown, interest and all-up rate all describe the corrected figure.
+      const corrected = correction !== 0 ? Math.max(0, fmt2(calculatedMonthly + correction)) : null;
+      if (corrected != null) {
+        netRental = Math.max(0, fmt2((corrected - inputs.monthly_account_fee) / (1 + gstRate) / (1 + sdRate)));
+      }
 
       // Client Interest (All Up Interest Rate) — Excel B46
       // RATE(nper, netRental, -financedSubTotal, balloon, 1) * 12
       // Advance only; arrears is "Unable to calculate" in source sheet
-      const clientInterest = isAdvance && financedSubTotal > 0
+      const clientInterest = isAdvance && financedSubTotal > 0 && netRental > 0
         ? rateNR(months, netRental, -financedSubTotal, balloon, 1) * 12
         : null;
 
-      // Stamp duty (HP/Lease — Excel B41)
-      const sd = inputs.facility_type === 'chattel' ? 0 : fmt2(Math.round(netRental * sdRate * 100) / 100);
-
-      // GST on rental (Lease only — Excel B43)
-      const rentalSubTotal = netRental + sd;
-      const rentalGst = isLease ? fmt2(Math.round(rentalSubTotal * (inputs.gst_percent / 100) * 100) / 100) : 0;
-
-      // Total rental = net + stamp + GST + monthly account fee
-      const totalRental = fmt2(rentalSubTotal + rentalGst);
-      const monthlyRepayment = fmt2(totalRental + inputs.monthly_account_fee);
+      const { stampDuty: sd, gst: rentalGst, monthly: builtUp } = monthlyFromRental(netRental);
+      const monthlyRepayment = corrected ?? builtUp;
 
       const weeklyRepayment = fmt2(monthlyRepayment * 12 / 52);
       const fortnightlyRepayment = fmt2(monthlyRepayment * 12 / 26);
@@ -291,6 +306,7 @@ function generateScenarios(inputs: QuoteInputParameters): Scenario[] {
         monthlyRepayment,
         weeklyRepayment,
         fortnightlyRepayment,
+        calculatedMonthly,
         totalInterest,
         totalAnnual,
         totalOverTerm,
@@ -355,12 +371,15 @@ const labelBase = "block text-[11px] font-semibold text-muted-foreground upperca
 
 // Text input that displays dollar amounts with thousands separators while
 // reporting a plain number (or null when cleared, if allowNull) to the parent.
-function MoneyInput({ value, onChange, placeholder, className, allowNull }: {
+// `signed` also takes a leading minus.
+function MoneyInput({ value, onChange, placeholder, className, allowNull, signed, ariaLabel }: {
   value: number | string | null;
   onChange: (val: number | null) => void;
   placeholder?: string;
   className?: string;
   allowNull?: boolean;
+  signed?: boolean;
+  ariaLabel?: string;
 }) {
   const [text, setText] = useState(() => formatMoney(value));
   // Resync from the parent only when the underlying number actually diverges,
@@ -373,13 +392,15 @@ function MoneyInput({ value, onChange, placeholder, className, allowNull }: {
     <input
       type="text"
       inputMode="decimal"
+      aria-label={ariaLabel}
       placeholder={placeholder}
       value={text}
       onChange={e => {
-        const cleaned = e.target.value.replace(/[^\d.]/g, '');
+        const minus = signed && /^\s*[-−–]/.test(e.target.value) ? '-' : '';
+        const cleaned = minus + e.target.value.replace(/[^\d.]/g, '');
         setText(commaize(cleaned));
         const n = moneyToNum(cleaned);
-        onChange(n == null ? (allowNull ? null : 0) : Math.max(0, n));
+        onChange(n == null ? (allowNull ? null : 0) : signed ? n : Math.max(0, n));
       }}
       className={className}
     />
@@ -1105,6 +1126,22 @@ export default function QuoteSheetEditor({ applicationId, quoteSheet, sheetType,
               />
               <CalcField label="Brokerage (incl. GST)" value={`${fmtCurrency(derived.brokerage)}${derived.brokerageFinanced ? '' : ' (sep.)'}`} />
               <BrokerageFinancedToggle inputs={inputs} onChange={setInputs} labelClassName={labelBase} />
+              <div>
+                <label className={labelBase}>Lender correction (± / month)</label>
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground text-[12px] select-none">±$</span>
+                  <MoneyInput
+                    ariaLabel="Lender correction, plus or minus dollars a month"
+                    placeholder="e.g. 2.50 or -2.50"
+                    value={inputs.lender_correction ?? ''}
+                    allowNull
+                    signed
+                    onChange={v => updateInput('lender_correction', v ?? undefined)}
+                    className={`${fieldBase} pl-8 pr-3`}
+                  />
+                </div>
+                <p className="text-[10px] text-muted-foreground mt-1">Added to every monthly repayment to match the lender&apos;s figure. Use a minus to reduce it.</p>
+              </div>
             </div>
           </section>
 
@@ -1373,7 +1410,7 @@ export default function QuoteSheetEditor({ applicationId, quoteSheet, sheetType,
                       className={`${fieldBase} pl-8 pr-3`}
                     />
                   </div>
-                  <span className="text-[10px] text-muted-foreground">Shows a range to client instead of exact. Leave blank for exact.</span>
+                  <span className="text-[10px] text-muted-foreground">Shows the client a range instead of exact figures — repayments, interest rate and total interest. Leave blank or 0 for exact.</span>
                 </div>
               </div>
               <div className="flex items-center gap-3">
@@ -1511,7 +1548,12 @@ export default function QuoteSheetEditor({ applicationId, quoteSheet, sheetType,
                       <td className="py-2 px-3 text-right tabular-nums">{fmtCurrency(s.netRental)}</td>
                       {inputs.facility_type !== 'chattel' && <td className="py-2 px-3 text-right tabular-nums">{fmtCurrency(s.stampDuty)}</td>}
                       {inputs.facility_type === 'lease' && <td className="py-2 px-3 text-right tabular-nums">{fmtCurrency(s.gst)}</td>}
-                      <td className="py-2 px-3 text-right font-bold tabular-nums">{fmtCurrency(s.monthlyRepayment)}</td>
+                      <td className="py-2 px-3 text-right font-bold tabular-nums">
+                        {fmtCurrency(s.monthlyRepayment)}
+                        {s.monthlyRepayment !== s.calculatedMonthly && (
+                          <span className="block text-[10px] font-normal text-muted-foreground whitespace-nowrap">calculated {fmtCurrency(s.calculatedMonthly)}</span>
+                        )}
+                      </td>
                       <td className="py-2 px-3 text-right tabular-nums">{fmtCurrency(s.fortnightlyRepayment)}</td>
                       <td className="py-2 px-3 text-right tabular-nums">{fmtCurrency(s.weeklyRepayment)}</td>
                       <td className="py-2 px-3 text-right tabular-nums">{fmtCurrency(s.totalInterest)}</td>

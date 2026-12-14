@@ -255,6 +255,11 @@ class LoanApplication(TenantScoped, Base):
     # null = all sections visible.
     client_sections: Mapped[Optional[str]] = mapped_column(Text, nullable=True, default=None)
 
+    # Sections last chosen for the lender's copy of the PDF (JSON array of
+    # LENDER_COPY_SECTIONS keys), so the next download starts from them.
+    # null = never chosen. Staff only.
+    lender_copy_sections: Mapped[Optional[str]] = mapped_column(Text, nullable=True, default=None)
+
     # Commercial multi-director reconciliation: set when an independent director's
     # loan details diverge from this application. Surfaced to the broker to resolve.
     needs_reconciliation: Mapped[bool] = mapped_column(default=False, nullable=False)

@@ -40,6 +40,7 @@ export const FIELD_LABELS: Record<string, string> = {
   contact_id: 'Contact',
   business_organization_id: 'Entity',
   client_sections: 'Client form sections',
+  lender_copy_sections: 'Lender copy sections',
   client_engagement_model: 'Engagement model',
   hidden_from_client: 'Hidden from client',
   is_locked: 'Locked',

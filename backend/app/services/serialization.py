@@ -63,6 +63,7 @@ STAFF_ONLY_KEYS = frozenset({
     "client_invite_email",
     "client_invite_sent_at",
     "client_account_pending",
+    "lender_copy_sections",
     "deleted_at",
     "lend_product_type_id",
     "lend_owner_type",

@@ -7,6 +7,7 @@ import { applicantCounterpart, applicantDisplayName, applicantEmail, applicantNa
 import { formatAbn } from '../../lib/acn';
 import { formatDate, formatDateTime } from '../../lib/utils';
 import { NOTE_TABS } from '../../lib/notesHistory';
+import type { LenderCopySection } from '../../lib/lenderCopy';
 import type { ApplicationNote, ContactProfile, Document, LoanApplicant, LoanApplication, PrintProfiles, Scratchpad } from '../../types';
 import { describePeriod, formatMonth, historyStatus } from '../../lib/addressHistory';
 import { EXPENSE_GROUPS, expensesTotal, groupTotal } from '../../lib/expenses';
@@ -16,7 +17,9 @@ import { ENTITY_TYPE_CONFIG } from '../../lib/constants';
 
 /**
  * The application export: everything on the file, laid out as one Xpress
- * document. Rendered off-screen and captured by html2pdf, so styling is inline
+ * document — or, given `sections`, the lender's copy: the ticked sections only
+ * and none of the desk's own working. Anything new printed here must be gated
+ * on `show(...)` or `!lenderCopy`. Rendered off-screen and captured by html2pdf, so styling is inline
  * (html2canvas can't parse Tailwind's modern colours) and every field row is a
  * block-level `break-inside-avoid` wrapper — html2pdf's avoidance silently
  * fails on grid/flex children, which is what sliced rows across pages before.
@@ -25,6 +28,10 @@ import { ENTITY_TYPE_CONFIG } from '../../lib/constants';
 const NAVY = '#0d1f3c';
 const MUTED = '#6b7280';
 const LINE = '#e5e7eb';
+
+/** Whether a section prints. The internal copy prints them all. */
+type Show = (section: LenderCopySection) => boolean;
+const showAll: Show = () => true;
 
 type Value = string | number | null | undefined | false;
 type Field = [label: string, value: Value];
@@ -179,10 +186,9 @@ function parseJson(raw: string | null | undefined): unknown {
   try { return JSON.parse(raw); } catch { return null; }
 }
 
-function partyFields(p: LoanApplicant): Field[] {
-  return [
-    ['Role', p.role ? humanise(p.role) : null],
-    ['Status', p.completed_at ? `Completed ${formatDate(p.completed_at)}` : p.invite_sent_at ? `Invited ${formatDate(p.invite_sent_at)}` : null],
+function partyFields(p: LoanApplicant, show: Show, lenderCopy: boolean): Field[] {
+  const personal: Field[] = [
+    ['Status', !lenderCopy && (p.completed_at ? `Completed ${formatDate(p.completed_at)}` : p.invite_sent_at ? `Invited ${formatDate(p.invite_sent_at)}` : null)],
     ['Date of birth', p.applicant_dob ? formatDate(p.applicant_dob) : null],
     ['Gender', p.applicant_gender],
     ['Email', p.applicant_email || p.invite_email],
@@ -192,15 +198,28 @@ function partyFields(p: LoanApplicant): Field[] {
     ['ID expiry', p.id_expiry_date ? formatDate(p.id_expiry_date) : null],
     ['Marital status', p.applicant_marital_status],
     ['Address', address(p.applicant_address, p.applicant_suburb, p.applicant_state, p.applicant_postcode)],
+  ];
+  const employment: Field[] = [
     ['Employment', p.employment_category ? humanise(p.employment_category) : null],
     ['Employer', p.employer_name],
     ['Job title', p.job_title],
     ['Industry', p.employer_industry],
+  ];
+  const income: Field[] = [
     ['Gross income', p.gross_income ? money(p.gross_income) : null],
     ['Paid', p.income_frequency],
+  ];
+  const declarations: Field[] = [
     ['Previously declined', yesNo(p.previously_declined)],
     ['Change of circumstances', yesNo(p.change_of_circumstances)],
     ['Signed by', p.signature_name && `${p.signature_name}${p.signed_at ? ` · ${formatDate(p.signed_at)}` : ''}`],
+  ];
+  return [
+    ['Role', p.role ? humanise(p.role) : null],
+    ...(show('personal') ? personal : []),
+    ...(show('employment') ? employment : []),
+    ...(show('income') ? income : []),
+    ...(show('declarations') ? declarations : []),
   ];
 }
 
@@ -224,6 +243,7 @@ const PRINTED_OR_INTERNAL = new Set([
   'emergency_contact_relationship', 'emergency_contact_phone', 'lend_product_type_id', 'lend_owner_type',
   'lend_send_type', 'lend_who_to_contact', 'lend_ref', 'client_engagement_model', 'cloned_from_id', 'referrer',
   'referrer_id', 'referred_by_contact_id', 'referred_by', 'journey', 'deleted_at', 'is_locked', 'client_sections',
+  'lender_copy_sections',
   'client_account_pending', 'client_invite_sent_at', 'invite_url', 'additional_applicants', 'corporate_guarantors',
   'parties_ready', 'pending_business_link', 'business_link_declined', 'needs_reconciliation', 'reconciliation_note',
   'hidden_from_client', 'approval_lender_name', 'approval_lender_id', 'sale_type', 'approval_conditions',
@@ -244,6 +264,7 @@ export default function ApplicationPrint({
   profiles,
   notes,
   scratchpad,
+  sections,
 }: {
   application: LoanApplication;
   documents: Document[];
@@ -253,7 +274,11 @@ export default function ApplicationPrint({
   /** The loan's notes (every tab but the sticky notes) and its sticky notes. */
   notes?: ApplicationNote[] | null;
   scratchpad?: Scratchpad | null;
+  /** Set for the lender's copy: only these sections print. */
+  sections?: LenderCopySection[] | null;
 }) {
+  const lenderCopy = !!sections;
+  const show: Show = sections ? (k) => sections.includes(k) : showAll;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let extra: Record<string, any> = {};
   try { if (application.lend_extra_data) extra = JSON.parse(application.lend_extra_data); } catch { /* unreadable JSON prints as no extra data */ }
@@ -345,8 +370,15 @@ export default function ApplicationPrint({
   const summary: [string, string][] = [
     ['Amount', money(application.amount)],
     ['Loan', loanLabel],
-    ['Status', STATUS_LABEL[application.status] || humanise(application.status)],
-    ['Created', formatDate(application.created_at)],
+    ...(lenderCopy
+      ? [
+        ['Term', application.loan_term_requested ? `${application.loan_term_requested} months` : ''],
+        ['Prepared', formatDate(new Date().toISOString())],
+      ] as [string, string][]
+      : [
+        ['Status', STATUS_LABEL[application.status] || humanise(application.status)],
+        ['Created', formatDate(application.created_at)],
+      ] as [string, string][]),
   ];
 
   return (
@@ -358,9 +390,9 @@ export default function ApplicationPrint({
         title={headline}
         subtitle={[
           counterpart && `${counterpart.kind === 'person' ? 'Director' : 'Entity'}: ${counterpart.name}${counterpart.extra ? ` +${counterpart.extra}` : ''}`,
-          guarantors.length > 0 && `Guarantor: ${guarantors.map((g) => g.organization_name).filter(Boolean).join(', ')}`,
+          show('business') && guarantors.length > 0 && `Guarantor: ${guarantors.map((g) => g.organization_name).filter(Boolean).join(', ')}`,
           ref,
-          application.lend_ref && `Lend ref ${application.lend_ref}`,
+          !lenderCopy && application.lend_ref && `Lend ref ${application.lend_ref}`,
         ].filter(Boolean).join('  ·  ')}
       />
 
@@ -375,7 +407,11 @@ export default function ApplicationPrint({
           ))}
         </div>
 
-        <FieldSection title="The deal" fields={[
+        <FieldSection title="The deal" fields={lenderCopy ? [
+            ['Broker', brokers],
+            ['Applicant type', company ? 'Business / entity' : 'Individual'],
+            ['Sale type', application.sale_type && humanise(application.sale_type)],
+        ] : [
             ['Broker', brokers],
             ['Referred by', referrer && (referrer.organization_name || referrer.full_name)],
             ['Introduced by', application.referred_by?.name],
@@ -394,7 +430,7 @@ export default function ApplicationPrint({
             ['Cloned from', application.cloned_from_id && `APP-${application.cloned_from_id.replace(/-/g, '').slice(-6).toUpperCase()}`],
         ]} />
 
-        {hasEntity && (
+        {show('business') && hasEntity && (
           <FieldSection title={company ? 'Borrowing entity' : 'Business'} fields={[
               ['Name', application.business_name],
               ['ABN', application.business_abn && formatAbn(application.business_abn)],
@@ -409,11 +445,11 @@ export default function ApplicationPrint({
           ]} />
         )}
 
-        {profiles?.entity && <EntityProfilePrint entity={profiles.entity} />}
+        {profiles?.entity && <EntityProfilePrint entity={profiles.entity} show={show} />}
 
-        {people.map((p) => <PersonProfilePrint key={p.contact_id} person={p} />)}
+        {people.map((p) => <PersonProfilePrint key={p.contact_id} person={p} show={show} />)}
 
-        {!primaryProfiled && <FieldSection title={personHeading} fields={[
+        {show('personal') && !primaryProfiled && <FieldSection title={personHeading} fields={[
               ['Full name', person],
               ['Date of birth', application.applicant_dob && formatDate(application.applicant_dob)],
               ['Email', applicantEmail(application)],
@@ -440,18 +476,18 @@ export default function ApplicationPrint({
               ['Partner working', company ? null : yesNo(application.partner_working)],
         ]} />}
 
-        {directors.length > 0 && (
+        {directors.length > 0 && (['personal', 'employment', 'income', 'declarations'] as const).some(show) && (
           <Section title={company ? 'Directors' : 'Other applicants'}>
             {directors.map((p) => (
               <div key={p.id}>
-                <Sub>{personName(p) || p.applicant_email || 'Invited — not yet completed'}{p.is_primary ? ' (primary)' : ''}</Sub>
-                <Fields fields={partyFields(p)} />
+                <Sub>{personName(p) || (show('personal') && p.applicant_email) || (lenderCopy ? 'Name not provided' : 'Invited — not yet completed')}{p.is_primary ? ' (primary)' : ''}</Sub>
+                <Fields fields={partyFields(p, show, lenderCopy)} />
               </div>
             ))}
           </Section>
         )}
 
-        {guarantors.length > 0 && (
+        {show('business') && guarantors.length > 0 && (
           <Section title="Corporate guarantors">
             {guarantors.map((g) => (
               <div key={g.id}>
@@ -462,30 +498,34 @@ export default function ApplicationPrint({
           </Section>
         )}
 
-        {!primaryProfiled && <FieldSection title="Employment" fields={[
+        {!primaryProfiled && <FieldSection title={show('employment') ? 'Employment' : 'Income'} fields={[
+            ...(show('employment') ? [
               ['Type', application.employment_category && humanise(application.employment_category)],
               ['Employer', application.employer_name || emp?.employer_name],
               ['Job title', application.job_title || emp?.job_title],
               ['Basis', emp?.employment_type && humanise(emp.employment_type)],
               ['Started', emp?.start_date && formatDate(emp.start_date)],
               ['Industry', application.employer_industry || emp?.industry],
+              ['Employer contact', emp?.contact_details],
+            ] as Field[] : []),
+            ...(show('income') ? [
               ['Gross income', application.gross_income ? money(application.gross_income) : null],
               ['Paid', application.income_frequency],
-              ['Employer contact', emp?.contact_details],
+            ] as Field[] : []),
         ]} />}
 
-        {!primaryProfiled && employments.length > 1 && (
+        {show('employment') && !primaryProfiled && employments.length > 1 && (
           <Section title="Employment history">
             {employments.slice(1).map((e, i) => (
               <div key={i}>
                 <Sub>{e.employer_name || `Previous employment ${i + 1}`}</Sub>
-                <Fields fields={flatten('', '', e, [])} />
+                <Fields fields={flatten('', '', show('income') ? e : Object.fromEntries(Object.entries(e).filter(([k]) => !/income|salary|wage|pay/i.test(k))), [])} />
               </div>
             ))}
           </Section>
         )}
 
-        {detailGroups.length > 0 && (
+        {show('loan_details') && detailGroups.length > 0 && (
           <Section title="Loan details">
             {detailGroups.map(([group, entries]) => (
               <div key={group}>
@@ -496,7 +536,7 @@ export default function ApplicationPrint({
           </Section>
         )}
 
-        {!primaryProfiled && incomes.length > 0 && (
+        {show('income') && !primaryProfiled && incomes.length > 0 && (
           <Section title="Income">
             <Table
               head={['Source', 'Amount', 'Frequency']}
@@ -506,13 +546,13 @@ export default function ApplicationPrint({
           </Section>
         )}
 
-        {!primaryProfiled && expenseFields.some(([, v]) => v) && (
+        {show('expenses') && !primaryProfiled && expenseFields.some(([, v]) => v) && (
           <Section title="Monthly expenses">
             <Fields fields={expenseFields} />
           </Section>
         )}
 
-        {!primaryProfiled && (realEstate.length > 0 || otherAssets.length > 0) && (
+        {show('financial_position') && !primaryProfiled && (realEstate.length > 0 || otherAssets.length > 0) && (
           <Section title="Assets">
             <Table
               head={['Asset', 'Detail', 'Value', 'Owing']}
@@ -536,7 +576,7 @@ export default function ApplicationPrint({
           </Section>
         )}
 
-        {!primaryProfiled && liabilities.length > 0 && (
+        {show('financial_position') && !primaryProfiled && liabilities.length > 0 && (
           <Section title="Liabilities">
             <Table
               head={['Liability', 'Lender / detail', 'Balance', 'Limit', 'Monthly']}
@@ -552,18 +592,20 @@ export default function ApplicationPrint({
           </Section>
         )}
 
-        <FieldSection title="Declarations" fields={[
+        {show('declarations') && <FieldSection title="Declarations" fields={[
               ['Previously declined', yesNo(application.previously_declined)],
               ['Change of circumstances', yesNo(application.change_of_circumstances)],
-              ['Emergency contact', application.emergency_contact_name && [
+              ['Emergency contact', show('personal') && application.emergency_contact_name && [
                 application.emergency_contact_name,
                 application.emergency_contact_relationship && `(${application.emergency_contact_relationship})`,
                 application.emergency_contact_phone,
               ].filter(Boolean).join(' ')],
               ['Signed by', application.signature_name],
-        ]} />
+        ]} />}
 
-        {conditions.length > 0 && (
+        {/* The desk's own: never on the lender's copy. "Other details" is a
+            catch-all, so nobody has vetted what lands in it. */}
+        {!lenderCopy && conditions.length > 0 && (
           <Section title={`Approval conditions${application.approval_lender_name ? ` — ${application.approval_lender_name}` : ''}`}>
             {[...conditions].sort((a, b) => a.sort_order - b.sort_order).map((c) => (
               <div key={c.id} className="break-inside-avoid" style={{ display: 'flex', gap: 8, padding: '5px 0', borderBottom: `1px solid ${LINE}`, fontSize: 10.5 }}>
@@ -574,28 +616,28 @@ export default function ApplicationPrint({
           </Section>
         )}
 
-        <FieldSection title="Settlement declarations" fields={settlementFields} />
-        <FieldSection title="Direct debit request" fields={directDebitFields} />
-        <FieldSection title="Other details" fields={otherFields} />
+        {!lenderCopy && <FieldSection title="Settlement declarations" fields={settlementFields} />}
+        {!lenderCopy && <FieldSection title="Direct debit request" fields={directDebitFields} />}
+        {!lenderCopy && <FieldSection title="Other details" fields={otherFields} />}
 
-        {application.notes && (
+        {!lenderCopy && application.notes && (
           <Section title="Application notes">
             <div className="break-inside-avoid" style={{ fontSize: 10.5, color: '#333', whiteSpace: 'pre-wrap', paddingTop: 6 }}>{application.notes}</div>
           </Section>
         )}
 
-        <NotesSections notes={notes ?? []} scratchpad={scratchpad ?? null} />
+        {!lenderCopy && <NotesSections notes={notes ?? []} scratchpad={scratchpad ?? null} />}
 
-        {documents.length > 0 && (
+        {show('documents') && documents.length > 0 && (
           <Section title={`Documents (${documents.length})`}>
             <Table
-              head={['Type', 'File', 'Uploaded', 'Verified']}
-              widths={['28%', '44%', '16%', '12%']}
+              head={['Type', 'File', 'Uploaded', ...(lenderCopy ? [] : ['Verified'])]}
+              widths={['28%', lenderCopy ? '56%' : '44%', '16%', '12%']}
               rows={documents.map((d) => [
                 DOC_TYPE_LABELS[d.doc_type] || humanise(d.doc_type),
                 d.original_filename,
                 formatDate(d.uploaded_at),
-                <span style={{ fontWeight: 700, color: d.is_verified ? '#15803d' : MUTED }}>{d.is_verified ? 'Yes' : 'No'}</span>,
+                ...(lenderCopy ? [] : [<span style={{ fontWeight: 700, color: d.is_verified ? '#15803d' : MUTED }}>{d.is_verified ? 'Yes' : 'No'}</span>]),
               ])}
             />
           </Section>
@@ -620,7 +662,7 @@ function profileHasData(p: ContactProfile): boolean {
 
 const span = (from: string | null, to: string | null) => describePeriod({ from_month: from, to_month: to });
 
-export function PersonProfilePrint({ person }: { person: PrintProfiles['people'][number] }) {
+export function PersonProfilePrint({ person, show = showAll }: { person: PrintProfiles['people'][number]; show?: Show }) {
   const p = person.profile;
   const b = p.basics;
   const name = [b.first_name, b.middle_name, b.last_name].filter(Boolean).join(' ');
@@ -632,6 +674,19 @@ export function PersonProfilePrint({ person }: { person: PrintProfiles['people']
   const refs = p.references.items.filter((r) => r.name);
   const l = p.landlord;
   const a = p.accountant;
+  const answered = (o: object) => Object.values(o).some((v) => v != null && v !== '');
+  const has = {
+    personal: show('personal'),
+    addresses: show('personal') && p.addresses.length > 0,
+    landlord: show('references') && p.residential_status === 'renting' && answered(l),
+    employment: show('employment') && p.employments.length > 0,
+    income: show('income') && answered(inc),
+    expenses: show('expenses') && expensesTotal(p.expenses.amounts) > 0,
+    position: show('financial_position') && (fp.items.length > 0 || !!fp.notes),
+    references: show('references') && refs.length > 0,
+    accountant: show('references') && answered(a),
+  };
+  if (!Object.values(has).some(Boolean)) return null;
   return (
     <Section title={`${name} — ${person.role}`}>
       <div className="break-inside-avoid" style={{ fontSize: 9.5, color: MUTED, paddingTop: 5 }}>
@@ -640,8 +695,8 @@ export function PersonProfilePrint({ person }: { person: PrintProfiles['people']
           : 'Not signed yet — their profile as it stands now.'}
       </div>
 
-      <Sub>Personal details</Sub>
-      <Fields fields={[
+      {has.personal && <Sub>Personal details</Sub>}
+      {has.personal && <Fields fields={[
         ['Full name', name],
         ['Date of birth', b.date_of_birth && formatDate(b.date_of_birth)],
         ['Email', b.email],
@@ -654,9 +709,9 @@ export function PersonProfilePrint({ person }: { person: PrintProfiles['people']
         ["Driver's licence", [b.drivers_license_number, p.personal.licence_state].filter(Boolean).join(' · ')],
         ['Licence expiry', p.personal.licence_expiry && formatDate(p.personal.licence_expiry)],
         ['Living situation', p.residential_status && RESIDENTIAL_LABELS[p.residential_status]],
-      ]} />
+      ]} />}
 
-      {p.addresses.length > 0 && (
+      {has.addresses && (
         <>
           <Sub>Address history{addr.complete ? '' : addr.closedByNote ? ' (short — see note)' : ` (back to ${formatMonth(addr.covered)} of ${formatMonth(addr.required)})`}</Sub>
           <Table head={['Address', 'Period']} widths={['62%', '38%']}
@@ -665,7 +720,7 @@ export function PersonProfilePrint({ person }: { person: PrintProfiles['people']
         </>
       )}
 
-      {p.residential_status === 'renting' && Object.values(l).some((v) => v != null && v !== '') && (
+      {has.landlord && (
         <>
           <Sub>Landlord</Sub>
           <Fields fields={[
@@ -677,7 +732,7 @@ export function PersonProfilePrint({ person }: { person: PrintProfiles['people']
         </>
       )}
 
-      {p.employments.length > 0 && (
+      {has.employment && (
         <>
           <Sub>Employment history{jobs.complete ? '' : jobs.closedByNote ? ' (short — see note)' : ` (back to ${formatMonth(jobs.covered)} of ${formatMonth(jobs.required)})`}</Sub>
           <Table head={['Employer', 'Role', 'Period', 'Contact']} widths={['28%', '24%', '24%', '24%']}
@@ -691,7 +746,7 @@ export function PersonProfilePrint({ person }: { person: PrintProfiles['people']
         </>
       )}
 
-      {Object.values(inc).some((v) => v != null && v !== '') && (
+      {has.income && (
         <>
           <Sub>Monthly income (net){incomeTotal ? ` — ${money(incomeTotal)} / month` : ''}</Sub>
           <Fields fields={[
@@ -703,7 +758,7 @@ export function PersonProfilePrint({ person }: { person: PrintProfiles['people']
         </>
       )}
 
-      {expensesTotal(p.expenses.amounts) > 0 && (
+      {has.expenses && (
         <>
           <Sub>Monthly expenses — {money(expensesTotal(p.expenses.amounts))} / month</Sub>
           <Table
@@ -719,21 +774,22 @@ export function PersonProfilePrint({ person }: { person: PrintProfiles['people']
         </>
       )}
 
-      {(fp.items.length > 0 || fp.notes) && (
+      {has.position && (
         <>
           <Sub>Statement of assets &amp; liabilities</Sub>
-          <MonthlyStrip m={monthlySummary(fp, {
+          {/* Totals of income and expenses, so it needs both ticked. */}
+          {show('income') && show('expenses') && <MonthlyStrip m={monthlySummary(fp, {
             expenses: p.expenses.amounts,
             rentAmount: p.residential_status === 'renting' ? l.rent_amount : null,
             rentFrequency: l.rent_frequency,
-          })} />
+          })} />}
           <AssetsLiabilitiesTable sheet={assetsLiabilities(fp)} />
           <div className="break-inside-avoid" style={{ fontSize: 8.5, color: MUTED, paddingTop: 3 }}>Credit cards are counted at their limit.</div>
           {fp.notes && <Note>Notes for the application: {fp.notes}</Note>}
         </>
       )}
 
-      {refs.length > 0 && (
+      {has.references && (
         <>
           <Sub>Personal references</Sub>
           <Table head={['Name', 'Relationship', 'Contact number', 'Address']} widths={['26%', '20%', '20%', '34%']}
@@ -741,7 +797,7 @@ export function PersonProfilePrint({ person }: { person: PrintProfiles['people']
         </>
       )}
 
-      {Object.values(a).some((v) => v != null && v !== '') && (
+      {has.accountant && (
         <>
           <Sub>Accountant</Sub>
           <Fields fields={[['Name', a.name], ['Firm', a.firm], ['Contact number', a.phone], ['Email', a.email]]} />
@@ -751,12 +807,14 @@ export function PersonProfilePrint({ person }: { person: PrintProfiles['people']
   );
 }
 
-export function EntityProfilePrint({ entity: e }: { entity: NonNullable<PrintProfiles['entity']> }) {
+export function EntityProfilePrint({ entity: e, show = showAll }: { entity: NonNullable<PrintProfiles['entity']>; show?: Show }) {
   const type = (e.entity_type && ENTITY_TYPE_CONFIG[e.entity_type as keyof typeof ENTITY_TYPE_CONFIG]?.label) || e.abr_entity_type_name;
   const a = e.accountant;
+  const accountant = show('references') && Object.values(a).some((v) => v);
+  if (!show('business') && !accountant) return null;
   return (
     <Section title={`${e.name} — entity profile`}>
-      <Fields fields={[
+      {show('business') && <Fields fields={[
         ['Entity type', [type, e.trust_type && humanise(e.trust_type)].filter(Boolean).join(' · ')],
         ['ABN', e.abn && [formatAbn(e.abn), e.abn_status].filter(Boolean).join(' · ')],
         ['ACN', e.acn],
@@ -764,8 +822,8 @@ export function EntityProfilePrint({ entity: e }: { entity: NonNullable<PrintPro
         ['GST', e.gst_registered == null ? null : e.gst_registered ? `Registered${e.gst_from ? ` since ${formatDate(e.gst_from)}` : ''}` : 'Not registered'],
         ['Trading as', e.trading_names.join(', ')],
         ['Industry', e.industry],
-      ]} />
-      {(e.addresses.length > 0 || e.current_address) && (
+      ]} />}
+      {show('business') && (e.addresses.length > 0 || e.current_address) && (
         <>
           <Sub>Business address history</Sub>
           <Table head={['Address', 'Period']} widths={['62%', '38%']}
@@ -774,13 +832,13 @@ export function EntityProfilePrint({ entity: e }: { entity: NonNullable<PrintPro
           {e.address_history_note && <Note>{e.address_history_note}</Note>}
         </>
       )}
-      {e.people.length > 0 && (
+      {show('business') && e.people.length > 0 && (
         <>
           <Sub>People</Sub>
           <Table head={['Name', 'Roles']} widths={['45%', '55%']} rows={e.people.map((p) => [p.name, p.role ?? ''])} />
         </>
       )}
-      {Object.values(a).some((v) => v) && (
+      {accountant && (
         <>
           <Sub>Accountant</Sub>
           <Fields fields={[['Firm', a.firm], ['Accountant', a.name], ['Contact number', a.phone], ['Email', a.email], ['Address', a.address]]} />

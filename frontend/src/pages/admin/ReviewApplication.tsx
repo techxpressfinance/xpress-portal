@@ -50,6 +50,8 @@ import { useClientSearch } from '../../hooks/useClientSearch';
 import { useConfirm } from '../../hooks/useConfirm';
 import { downloadElementPdf, downloadQuoteSheetPdf } from '../../lib/pdfExport';
 import ApplicationPrint from '../../components/print/ApplicationPrint';
+import LenderCopyDialog from '../../components/LenderCopyDialog';
+import { parseLenderCopySections, type LenderCopySection } from '../../lib/lenderCopy';
 import { migrateQuoteParams, optionTermMonths, termLabel } from '../../lib/quoteTerms';
 import type { ActivityLog, ApplicationNote, BrokerGroup, DeclineReason, ClientAlert, ClientMessage, Contact, DocType, Document, DocumentRequest, EntitySearchResult, Lender, LenderSubmission, LenderSubmissionStatus, LoanApplication, LoanType, QuoteSheet, ReferredBy, ReferrerChange, ReferrerInfo, User, PrintProfiles, Scratchpad } from '../../types';
 import { ACTION_ICON_CONFIG, ACTION_LABELS } from '../../lib/constants';
@@ -246,6 +248,11 @@ export default function ReviewApplication() {
   const [downloadingAll, setDownloadingAll] = useState(false);
   const [downloadingAppPdf, setDownloadingAppPdf] = useState(false);
   const [pdfRenderApp, setPdfRenderApp] = useState(false);
+  // The lender's copy: its dialog, and the sections it is being rendered with
+  // (null while the full internal copy is rendered).
+  const [showLenderCopy, setShowLenderCopy] = useState(false);
+  const [downloadingLenderCopy, setDownloadingLenderCopy] = useState(false);
+  const [lenderCopySections, setLenderCopySections] = useState<LenderCopySection[] | null>(null);
   const [printProfiles, setPrintProfiles] = useState<PrintProfiles | null>(null);
   const [printNotes, setPrintNotes] = useState<{ notes: ApplicationNote[]; scratchpad: Scratchpad | null } | null>(null);
 
@@ -933,6 +940,19 @@ export default function ReviewApplication() {
       scratchpad: padRes.status === 'fulfilled' ? padRes.value.data : null,
     });
     if (notesRes.status === 'rejected') toast('Couldn’t load the notes — the PDF will be without them', 'error');
+    setLenderCopySections(null);
+    try {
+      await renderAppPdf();
+    } catch {
+      toast('Failed to generate PDF', 'error');
+    } finally {
+      setDownloadingAppPdf(false);
+    }
+  };
+
+  /** Mount the off-screen layout, capture it, and take it down again. */
+  const renderAppPdf = async (suffix?: string) => {
+    if (!application) return;
     setPdfRenderApp(true);
     await new Promise(r => setTimeout(r, 150));
     try {
@@ -940,12 +960,38 @@ export default function ReviewApplication() {
       // exports reads as a list of deals.
       const ref = `APP-${application.id.replace(/-/g, '').slice(-6).toUpperCase()}`;
       const who = applicantDisplayName(application).replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-');
-      await downloadElementPdf('application-pdf-render', `${[ref, who].filter(Boolean).join('-')}.pdf`);
-    } catch {
-      toast('Failed to generate PDF', 'error');
+      await downloadElementPdf('application-pdf-render', `${[ref, who, suffix].filter(Boolean).join('-')}.pdf`);
     } finally {
       setPdfRenderApp(false);
-      setDownloadingAppPdf(false);
+    }
+  };
+
+  const handleDownloadLenderCopy = async (sections: LenderCopySection[]) => {
+    if (!application) return;
+    setDownloadingLenderCopy(true);
+    try {
+      // Without the profiles the copy would be missing what was ticked, and
+      // nobody would know until the lender asked — so it stops here instead.
+      const { data } = await api.get<PrintProfiles>(`/applications/${application.id}/print-profiles`);
+      setPrintProfiles(data);
+      setPrintNotes(null);
+      setLenderCopySections(sections);
+      await renderAppPdf('lender-copy');
+      setShowLenderCopy(false);
+    } catch {
+      toast('Couldn’t make the lender copy — please try again', 'error');
+      return;
+    } finally {
+      setLenderCopySections(null);
+      setDownloadingLenderCopy(false);
+    }
+    // Remember the choice for next time; the PDF is already downloaded.
+    if (application.lender_copy_sections && sections.join() === parseLenderCopySections(application.lender_copy_sections).join()) return;
+    try {
+      const { data } = await api.patch(`/applications/${application.id}/lender-copy-sections`, { sections });
+      setApplication(data);
+    } catch {
+      toast('Lender copy downloaded, but the sections weren’t remembered for next time', 'error');
     }
   };
 
@@ -1320,6 +1366,10 @@ export default function ReviewApplication() {
           <Button variant="secondary" size="sm" onClick={handleDownloadAppPdf} loading={downloadingAppPdf} disabled={downloadingAppPdf}>
             <ArrowDownTrayIcon className="h-3.5 w-3.5 mr-1.5" strokeWidth={2} />
             Download PDF
+          </Button>
+          <Button variant="secondary" size="sm" onClick={() => setShowLenderCopy(true)} disabled={downloadingAppPdf} title="A PDF for the lender with only the sections you choose">
+            <ArrowDownTrayIcon className="h-3.5 w-3.5 mr-1.5" strokeWidth={2} />
+            Lender copy
           </Button>
           {isDraft && (
             <Button variant="secondary" size="sm" onClick={openSectionsModal}>
@@ -4092,7 +4142,7 @@ export default function ReviewApplication() {
       {pdfRenderApp && (
         <div style={{ position: 'fixed', left: '-10000px', top: 0 }}>
           <div id="application-pdf-render">
-            <ApplicationPrint application={application} documents={documents} referrer={referrer} profiles={printProfiles} notes={printNotes?.notes} scratchpad={printNotes?.scratchpad} />
+            <ApplicationPrint application={application} documents={documents} referrer={referrer} profiles={printProfiles} notes={printNotes?.notes} scratchpad={printNotes?.scratchpad} sections={lenderCopySections} />
           </div>
         </div>
       )}
@@ -4104,6 +4154,15 @@ export default function ReviewApplication() {
           documentId={previewDoc.id}
           filename={previewDoc.filename}
           ocrStatus={previewDoc.ocrStatus}
+        />
+      )}
+
+      {showLenderCopy && (
+        <LenderCopyDialog
+          saved={application.lender_copy_sections}
+          downloading={downloadingLenderCopy}
+          onDownload={handleDownloadLenderCopy}
+          onClose={() => setShowLenderCopy(false)}
         />
       )}
 

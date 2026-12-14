@@ -491,6 +491,7 @@ class LoanApplicationOut(BaseModel):
     hidden_from_client: bool = False
     is_locked: bool = False
     client_sections: Optional[str] = None
+    lender_copy_sections: Optional[str] = None
     client_account_pending: bool = False
     client_invite_sent_at: Optional[datetime] = None
     # Set only on the POST response that issues a direct-engagement invite
