@@ -40,3 +40,6 @@ login-ssh.pem
 kickbacks.vsix
 # curl session artifacts
 cookies.txt
+
+# File lists written by backend/clear_tenant_data.py
+backend/cleared-files-*.json
