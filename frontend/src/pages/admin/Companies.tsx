@@ -8,6 +8,7 @@ import DuplicateReviewModal from '../../components/DuplicateReviewModal';
 import { DuplicateWarning } from '../../components/DuplicateWarning';
 import TrustNoAbnDialog from '../../components/TrustNoAbnDialog';
 import { useOrganizationDuplicateCheck } from '../../hooks/useDuplicateCheck';
+import { useDiscardGuard } from '../../hooks/useDiscardGuard';
 import { Card, PageHeader, Button, Badge, Input, Select, AbrResultCard, AbrNameSearchResults, EmptyState, TableSkeleton } from '../../components/ui';
 import { formatDate, getErrorMessage } from '../../lib/utils';
 import { ENTITY_TYPES, ENTITY_TYPE_CONFIG, TRUST_TYPES, hasAcn } from '../../lib/constants';
@@ -55,12 +56,12 @@ function NewCompanyModal({ onClose, onCreated }: { onClose: () => void; onCreate
   // A company's ABN ends in its ACN, so a blank ACN can be filled from the ABN.
   const derivedAcn = hasAcn(form.entity_type) && !form.acn.trim() ? acnFromAbn(form.abn) : null;
 
-  useEffect(() => {
-    nameRef.current?.focus();
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  useEffect(() => { nameRef.current?.focus(); }, []);
+
+  // Clicking outside, Escape, X or Cancel asks before throwing away a
+  // half-filled form. Escape is left to the no-ABN prompt while it is open.
+  const dirty = (Object.keys(EMPTY) as (keyof NewCompanyForm)[]).some(k => form[k].trim() !== '');
+  const requestClose = useDiscardGuard(dirty, onClose, { escape: !saving && !confirmingNoAbn });
 
   const create = async (noAbnConfirmed: boolean) => {
     setSaving(true);
@@ -111,7 +112,7 @@ function NewCompanyModal({ onClose, onCreated }: { onClose: () => void; onCreate
       <div
         className="fixed inset-0 bg-black/40 backdrop-blur-sm"
         style={{ animation: 'fadeIn 0.2s cubic-bezier(0.25, 0.46, 0.45, 0.94) both' }}
-        onClick={onClose}
+        onClick={() => { if (!saving) void requestClose(); }}
       />
       <div
         className="relative w-full max-w-lg rounded-2xl bg-background border border-border shadow-xl overflow-hidden"
@@ -131,7 +132,7 @@ function NewCompanyModal({ onClose, onCreated }: { onClose: () => void; onCreate
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => void requestClose()}
             aria-label="Close"
             className="-mr-1.5 -mt-1 flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-secondary/60 hover:text-foreground"
           >
@@ -236,7 +237,7 @@ function NewCompanyModal({ onClose, onCreated }: { onClose: () => void; onCreate
             <textarea className="led-input w-full min-h-[60px] resize-y text-sm" placeholder="Internal notes…" {...field('notes')} />
           </div>
           <div className="flex gap-3 justify-end pt-2">
-            <Button type="button" variant="secondary" size="md" onClick={onClose} disabled={saving}>Cancel</Button>
+            <Button type="button" variant="secondary" size="md" onClick={() => void requestClose()} disabled={saving}>Cancel</Button>
             <Button type="submit" variant="primary" size="md" loading={saving} disabled={!!abnError || !!acnError}>Create {isTrust ? 'Trust' : 'Entity'}</Button>
           </div>
         </form>
