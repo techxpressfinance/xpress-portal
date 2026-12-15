@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { Plus, X } from 'lucide-react';
 import { Card } from '../../components/ui';
 import { useTabParam } from '../../hooks/useTabParam';
 
@@ -137,6 +138,35 @@ interface PeriodCalc {
 
 interface CapexEntry { description: string; amount: string; }
 interface LoanEntry { description: string; monthly: string; }
+
+// The servicing lists grow as needed: a business can have any number of asset
+// purchases to add back and loans to service.
+function RemoveRowButton({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+      className="flex h-7 w-6 shrink-0 items-center justify-center self-center rounded-[6px] text-[var(--led-muted)] transition-colors hover:bg-[var(--led-surface-2)] hover:text-[var(--led-danger,#ef4444)]"
+    >
+      <X className="h-3.5 w-3.5" />
+    </button>
+  );
+}
+
+function AddRowButton({ children, onClick }: { children: ReactNode; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="inline-flex items-center gap-1.5 rounded-[7px] px-2 py-1 text-[12px] font-semibold text-[var(--led-accent)] transition-colors hover:bg-[var(--led-surface-2)]"
+    >
+      <Plus className="h-3.5 w-3.5" />
+      {children}
+    </button>
+  );
+}
 
 export interface BASCalcState {
   mode: BASMode;
@@ -347,6 +377,12 @@ export function BASCalculator({ initialState, onStateChange }: {
   // Sales analysis quarterly data
   const quarterlyPeriods = mode === 'quarterly' ? activePeriods : aggregateMonthsToQuarters(periods);
   const capexPerQuarter = totalCapex !== null ? totalCapex / 4 : 0;
+
+  // Removing the only row leaves one blank row rather than an empty section.
+  const removeCapex = (idx: number) =>
+    setCapexEntries(prev => prev.length > 1 ? prev.filter((_, j) => j !== idx) : [{ description: '', amount: '' }]);
+  const removeLoan = (idx: number) =>
+    setLoanEntries(prev => prev.length > 1 ? prev.filter((_, j) => j !== idx) : [{ description: '', monthly: '' }]);
 
   const updatePeriod = (idx: number, field: keyof PeriodInput, val: string) =>
     setPeriods(prev => prev.map((p, i) => i === idx ? { ...p, [field]: val } : p));
@@ -593,8 +629,12 @@ export function BASCalculator({ initialState, onStateChange }: {
                           className="w-[110px] rounded-[8px] border border-[var(--led-line)] bg-[var(--led-surface-2)] py-2 pl-7 pr-3 text-[13px] font-medium led-tnum text-[var(--led-ink)] placeholder:text-[var(--led-muted)] focus:border-[var(--led-accent)] focus:outline-none"
                         />
                       </div>
+                      <RemoveRowButton label={`Remove ${e.description.trim() || `capital expense ${i + 1}`}`} onClick={() => removeCapex(i)} />
                     </div>
                   ))}
+                  <AddRowButton onClick={() => setCapexEntries(prev => [...prev, { description: '', amount: '' }])}>
+                    Add asset purchase
+                  </AddRowButton>
                   <div className="flex items-center justify-between border-t border-[var(--led-line)] pt-2">
                     <span className="text-[12px] font-semibold text-[var(--led-muted)] uppercase tracking-[0.1em]">Total Capital Purchases</span>
                     <span className="text-[13px] font-semibold led-tnum text-[var(--led-ink)]">
@@ -606,11 +646,11 @@ export function BASCalculator({ initialState, onStateChange }: {
                 {/* Loan Commitments */}
                 <div className="space-y-2">
                   <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--led-muted)]">Loan Commitments</p>
-                  <div className="grid grid-cols-[20px_1fr_100px_90px] gap-x-2 items-center text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--led-muted)] px-1">
-                    <span>#</span><span>Description</span><span className="text-right">Monthly</span><span className="text-right">Annual</span>
+                  <div className="grid grid-cols-[20px_1fr_100px_90px_24px] gap-x-2 items-center text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--led-muted)] px-1">
+                    <span>#</span><span>Description</span><span className="text-right">Monthly</span><span className="text-right">Annual</span><span />
                   </div>
                   {loanEntries.map((l, i) => (
-                    <div key={i} className="grid grid-cols-[20px_1fr_100px_90px] gap-x-2 items-center">
+                    <div key={i} className="grid grid-cols-[20px_1fr_100px_90px_24px] gap-x-2 items-center">
                       <span className="text-[11px] text-[var(--led-muted)] text-center">{i + 1}</span>
                       <input
                         type="text"
@@ -632,11 +672,15 @@ export function BASCalculator({ initialState, onStateChange }: {
                       <span className="text-right text-[12px] font-medium led-tnum text-[var(--led-ink)]">
                         {loanAnnuals[i] !== null ? fmtCurrency(loanAnnuals[i]!) : '--'}
                       </span>
+                      <RemoveRowButton label={`Remove ${l.description.trim() || `loan commitment ${i + 1}`}`} onClick={() => removeLoan(i)} />
                     </div>
                   ))}
+                  <AddRowButton onClick={() => setLoanEntries(prev => [...prev, { description: '', monthly: '' }])}>
+                    Add loan commitment
+                  </AddRowButton>
 
                   {/* Proposed loan */}
-                  <div className="grid grid-cols-[20px_1fr_100px_90px] gap-x-2 items-center border-t border-[var(--led-line)] pt-2">
+                  <div className="grid grid-cols-[20px_1fr_100px_90px_24px] gap-x-2 items-center border-t border-[var(--led-line)] pt-2">
                     <span className="text-[11px] font-semibold text-[var(--led-accent)] text-center">P</span>
                     <input
                       type="text"
@@ -658,6 +702,7 @@ export function BASCalculator({ initialState, onStateChange }: {
                     <span className="text-right text-[12px] font-medium led-tnum text-[var(--led-ink)]">
                       {proposedAnnual !== null ? fmtCurrency(proposedAnnual) : '--'}
                     </span>
+                    <span />
                   </div>
 
                   <div className="flex items-center justify-between border-t border-[var(--led-line)] pt-2">
