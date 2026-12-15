@@ -172,8 +172,8 @@ def invite_to_complete_application(
     if not application:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found")
 
-    if application.status.value != "draft":
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Application is not in draft status")
+    if application.applicant_signed:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="The applicant has already signed this application")
 
     client = db.query(User).filter(User.id == application.user_id).first()
     if not client:

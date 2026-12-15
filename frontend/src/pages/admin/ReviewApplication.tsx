@@ -43,6 +43,7 @@ import NotesHistoryModal from '../../components/notes/NotesHistoryModal';
 import { NOTE_TABS, notesForCategory } from '../../lib/notesHistory';
 import { getErrorMessage, formatDate, formatDateTime, getInitials } from '../../lib/utils';
 import { APPLICATION_SECTIONS, parseSectionKeys, DOC_TYPE_LABELS, LOAN_CATEGORIES, LOAN_TYPE_LABELS, OCR_STATUS_BADGE, QUOTE_SHEET_STATUS_BADGE, RECOMMENDED_DOC_TYPES, STATUS_LABEL, VALID_TRANSITIONS, applicationLoanCategory, clearsApproval, categoryForSubType, findLoanSubType, loanTypeOptions } from '../../lib/constants';
+import { applicantHasSigned } from '../../lib/applicantSigned';
 import { applicantDisplayName, applicantName, isCompanyApplicant } from '../../lib/applicantName';
 import { assetIdentifierRows } from '../../lib/vin';
 import { useEntitySearch } from '../../hooks/useEntitySearch';
@@ -343,6 +344,7 @@ export default function ReviewApplication() {
   const [invitingClient, setInvitingClient] = useState(false);
   const [showSections, setShowSections] = useState(false);
   const [savingSections, setSavingSections] = useState(false);
+  const [sendingSections, setSendingSections] = useState(false);
   const [sectionDraft, setSectionDraft] = useState<string[]>([]);
   const [docType, setDocType] = useState<DocType>('id_proof');
   const [uploading, setUploading] = useState(false);
@@ -1240,6 +1242,27 @@ export default function ReviewApplication() {
     }
   };
 
+  // Save and email the applicant their link in one step. The server picks the
+  // recipient (the client's portal account, or the applicant's own email on a
+  // broker-made file) and refuses before saving if there's nobody to email.
+  const handleSendSections = async () => {
+    if (!id) return;
+    setSendingSections(true);
+    try {
+      const { data } = await api.post<{ sent_to: string; application: typeof application }>(
+        `/applications/${id}/client-sections/send`,
+        { sections: sectionDraft, portal_url: window.location.origin },
+      );
+      setApplication(data.application);
+      toast(`Sections saved and emailed to ${data.sent_to}`, 'success');
+      setShowSections(false);
+    } catch (err: unknown) {
+      toast(getErrorMessage(err, 'Failed to email the client'), 'error');
+    } finally {
+      setSendingSections(false);
+    }
+  };
+
   const handleInviteClient = async () => {
     if (!id) return;
     setInvitingClient(true);
@@ -1298,6 +1321,8 @@ export default function ReviewApplication() {
   };
 
   const isDraft = application?.status === 'draft';
+  // Sections can be chosen and sent at any stage until the applicant signs.
+  const canChooseSections = !!application && !applicantHasSigned(application);
   const uploadedDocTypes = new Set(documents.map((d) => d.doc_type));
   const missingDocs = RECOMMENDED_DOC_TYPES.filter((t) => !uploadedDocTypes.has(t));
   const allDocsUploaded = missingDocs.length === 0;
@@ -1371,7 +1396,7 @@ export default function ReviewApplication() {
             <ArrowDownTrayIcon className="h-3.5 w-3.5 mr-1.5" strokeWidth={2} />
             Lender copy
           </Button>
-          {isDraft && (
+          {canChooseSections && (
             <Button variant="secondary" size="sm" onClick={openSectionsModal}>
               <Bars4Icon className="h-3.5 w-3.5 mr-1.5" strokeWidth={2} />
               Sections
@@ -4168,7 +4193,7 @@ export default function ReviewApplication() {
 
       {showSections && createPortal(
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="fixed inset-0 bg-black/40 backdrop-blur-sm" onClick={() => { if (!savingSections) setShowSections(false); }} />
+          <div className="fixed inset-0 bg-black/40 backdrop-blur-sm" onClick={() => { if (!savingSections && !sendingSections) setShowSections(false); }} />
           <div className="relative w-full max-w-md rounded-2xl bg-background border border-border p-6 shadow-xl">
             <h3 className="text-[17px] font-semibold text-foreground mb-1">Client Sections</h3>
             <p className="text-[13px] text-muted-foreground mb-4">
@@ -4203,9 +4228,12 @@ export default function ReviewApplication() {
                 </label>
               ))}
             </div>
-            <div className="flex gap-3 justify-end">
-              <Button variant="secondary" size="md" disabled={savingSections} onClick={() => setShowSections(false)}>Cancel</Button>
-              <Button variant="primary" size="md" loading={savingSections} onClick={handleSaveSections}>Save</Button>
+            <div className="flex flex-wrap gap-3 justify-end">
+              <Button variant="secondary" size="md" disabled={savingSections || sendingSections} onClick={() => setShowSections(false)}>Cancel</Button>
+              <Button variant="secondary" size="md" loading={savingSections} disabled={sendingSections} onClick={handleSaveSections}>Save</Button>
+              <Button variant="primary" size="md" loading={sendingSections} disabled={savingSections} onClick={handleSendSections}>
+                Save &amp; email client
+              </Button>
             </div>
           </div>
         </div>,

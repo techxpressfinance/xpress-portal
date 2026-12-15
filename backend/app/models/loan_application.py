@@ -248,6 +248,15 @@ class LoanApplication(TenantScoped, Base):
     # services/contact_profile.snapshot.
     profile_snapshot: Mapped[Optional[str]] = mapped_column(EncryptedString(), nullable=True, deferred=True)
     client_signed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+    @property
+    def applicant_signed(self) -> bool:
+        """Whether the applicant has signed the application form. Until they
+        have, staff may choose and send sections and the applicant may fill
+        them in, whatever stage the file is at. `signature_name` covers
+        applications signed on the older one-shot form, before
+        `client_signed_at` was recorded."""
+        return self.client_signed_at is not None or bool(self.signature_name)
     # Broker lock — prevents client from editing the draft
     is_locked: Mapped[bool] = mapped_column(default=False, nullable=False)
 

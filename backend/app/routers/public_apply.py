@@ -212,7 +212,7 @@ def get_public_application(
         applicant_name=_applicant_name(resolved),
         client_sections=resolved.client_sections,
         role="applicant",
-        signed=resolved.status != ApplicationStatus.draft,
+        signed=resolved.applicant_signed,
     )
 
 
@@ -287,7 +287,7 @@ def _token_profile(token: str, request: Request, db: Session, tenant_id: str, *,
     if app.deleted_at is not None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid or expired link")
     if write:
-        done = resolved.completed_at if isinstance(resolved, LoanApplicant) else app.status != ApplicationStatus.draft
+        done = resolved.completed_at if isinstance(resolved, LoanApplicant) else app.applicant_signed
         if done:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                                 detail="You've already signed — contact your broker to change anything")

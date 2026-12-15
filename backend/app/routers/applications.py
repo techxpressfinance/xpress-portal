@@ -923,13 +923,13 @@ def _setup_token_valid(user: User) -> bool:
 
 
 def _ensure_client_invite_link(application: LoanApplication, db: Session) -> None:
-    """Pre-mint the client invite link for draft apps so brokers can copy and
+    """Pre-mint the client invite link for unsigned apps so brokers can copy and
     share it before (or instead of) clicking Invite — like a referral link.
 
     Only mints the account-setup token for placeholder clients; the Invite
     action emails this same link (send endpoints reuse live tokens).
     """
-    if application.status.value != "draft":
+    if application.applicant_signed:
         return
     user = application.user
     if application.client_invite_token or not user:
@@ -1466,7 +1466,8 @@ def set_client_sections(
     current_user: User = Depends(require_role("admin", "broker")),
     tenant_id: str = Depends(get_tenant_id),
 ):
-    """Set which form sections the client may complete (broker/admin, draft only)."""
+    """Set which form sections the client may complete (broker/admin), at any
+    stage until the applicant has signed."""
     invalid = set(data.sections) - ALLOWED_SECTIONS
     if invalid:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Unknown sections: {sorted(invalid)}")
@@ -1478,8 +1479,9 @@ def set_client_sections(
     ).first()
     if not application:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found")
-    if application.status.value != "draft":
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only draft applications can be configured")
+    if application.applicant_signed:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="The applicant has already signed — the sections they were sent can't be changed")
     check_application_access(application, current_user, db=db)
 
     # Dedupe and keep canonical order for stable storage.
@@ -1490,6 +1492,86 @@ def set_client_sections(
     db.commit()
     db.refresh(application, attribute_names=["user"])
     return _app_with_user(application, db, viewer=current_user)
+
+
+class ClientSectionsSend(ClientSectionsUpdate):
+    portal_url: str
+
+    @field_validator("portal_url")
+    @classmethod
+    def validate_portal_url(cls, v: str) -> str:
+        return ClientInviteRequest.validate_portal_url(v)
+
+
+def _applicant_email(application: LoanApplication) -> Optional[str]:
+    """Where the applicant's own form link goes when the file isn't owned by
+    their client account: the address last invited, else the applicant's."""
+    for email in (application.client_invite_email, application.applicant_email,
+                  application.contact.email if application.contact else None):
+        if email and email.strip():
+            return email.strip()
+    return None
+
+
+@router.post("/{app_id}/client-sections/send")
+def send_client_sections(
+    app_id: str,
+    data: ClientSectionsSend,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role("admin", "broker")),
+    tenant_id: str = Depends(get_tenant_id),
+):
+    """Save the sections and email the applicant a link to complete them.
+
+    The recipient is the applicant, never whoever owns the file: when the owner
+    is the client's own account they get the portal invite (account setup if
+    they have no password yet); otherwise — a broker-made file — the applicant
+    gets the no-login form link at their own email. Everything that can refuse
+    is checked before the sections are saved, so a refusal changes nothing.
+    """
+    application = db.query(LoanApplication).filter(
+        LoanApplication.id == app_id,
+        LoanApplication.tenant_id == tenant_id,
+        LoanApplication.deleted_at.is_(None),
+    ).first()
+    if not application:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found")
+    check_application_access(application, current_user, db=db)
+
+    owner = application.user
+    owner_is_client = (
+        owner is not None and owner.role == UserRole.client and not owner.email.endswith("@deleted.invalid")
+    )
+    email = None
+    if not owner_is_client:
+        email = _applicant_email(application)
+        if not email:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                                detail="There's no email address for the applicant — add one to their contact, then send")
+        sent_at = application.client_invite_sent_at
+        if sent_at is not None:
+            if sent_at.tzinfo is None:
+                sent_at = sent_at.replace(tzinfo=timezone.utc)
+            if (datetime.now(timezone.utc) - sent_at).total_seconds() < 120:
+                raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                                    detail="Please wait at least 2 minutes before emailing the applicant again")
+
+    # Validates the keys and the not-yet-signed rule, then saves.
+    set_client_sections(app_id, ClientSectionsUpdate(sections=data.sections), db, current_user, tenant_id)
+
+    if owner_is_client:
+        from app.routers.invitations import invite_to_complete_application
+        from app.schemas.user import InviteToCompleteCreate
+
+        invite_to_complete_application(InviteToCompleteCreate(application_id=app_id), db, current_user, tenant_id)
+        sent_to = owner.email
+    else:
+        send_client_invite(app_id, ClientInviteRequest(email=email, portal_url=data.portal_url), db, current_user, tenant_id)
+        sent_to = email
+
+    db.refresh(application)
+    db.refresh(application, attribute_names=["user"])
+    return {"sent_to": sent_to, "application": _app_with_user(application, db, viewer=current_user)}
 
 
 class LenderCopySectionsUpdate(BaseModel):
@@ -1906,8 +1988,8 @@ def send_client_invite(
     if not application:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found")
     check_application_access(application, current_user, db=db)
-    if application.status.value != "draft":
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Can only invite for draft applications")
+    if application.applicant_signed:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="The applicant has already signed this application")
 
     if application.client_invite_sent_at:
         sent_at = application.client_invite_sent_at
