@@ -395,8 +395,8 @@ def _my_application(db: Session, app_id: str, user: User, tenant_id: str, *, wri
     if not app:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found")
     check_application_access(app, user, db=db)
-    if write and app.status != ApplicationStatus.draft:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This application has been submitted — contact your broker to change anything")
+    if write and app.applicant_signed:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This application has been signed — contact your broker to change anything")
     if write and app.is_locked:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your broker has locked this application")
     # Their own contact: the one the application names, else the one their account is linked to.

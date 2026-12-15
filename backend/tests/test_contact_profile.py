@@ -389,6 +389,95 @@ def test_client_fills_and_signs_own_profile():
         db.close()
 
 
+def test_sections_can_be_sent_after_draft_until_the_applicant_signs():
+    """A file can move along the board before the applicant signs; staff can
+    still choose and send sections, and the applicant can still fill them in
+    and sign. Signing is what closes it — not the stage."""
+    t = _client_app("approval")
+    sections_url = f"/api/applications/{t['app']}/client-sections"
+    base = f"/api/applications/{t['app']}/my-profile"
+    with TestClient(app) as tc:
+        res = tc.patch(sections_url, json={"sections": ["financial_position", "declarations"]}, headers=t["broker"])
+        assert res.status_code == 200, res.text
+        assert tc.put(f"{base}/profile/expenses", json={"amounts": {"fuel": 10}}, headers=t["client"]).status_code == 200
+        res = tc.post(f"{base}/sign", json={"signature_name": "Casey Ng", "agree": True}, headers=t["client"])
+        assert res.status_code == 200, res.text
+        # Signing doesn't drag a file that has moved on back to "received".
+        assert res.json()["status"] == "approval"
+        assert tc.patch(sections_url, json={"sections": ["personal"]}, headers=t["broker"]).status_code == 400
+        assert tc.put(f"{base}/profile/expenses", json={"amounts": {"fuel": 20}}, headers=t["client"]).status_code == 400
+
+
+def test_save_and_email_sections_goes_to_the_applicant_never_the_broker(monkeypatch):
+    import json as _json
+
+    from app.routers import applications as apps_router
+    from app.routers import invitations as inv_router
+
+    sent: list[str] = []
+    monkeypatch.setattr(apps_router, "EMAIL_ENABLED", True)
+    monkeypatch.setattr("app.services.email._send_async", lambda to, *a, **k: sent.append(to))
+    monkeypatch.setattr(inv_router, "send_complete_application_email", lambda to_email, **k: sent.append(to_email))
+    monkeypatch.setattr(inv_router, "send_setup_account_email", lambda to, *a, **k: sent.append(to))
+
+    portal = apps_router.FRONTEND_URL
+    # 1. The client's own file: the portal invite goes to their account.
+    t = _client_app("approval")
+    url = f"/api/applications/{t['app']}/client-sections/send"
+    with TestClient(app) as tc:
+        res = tc.post(url, json={"sections": ["financial_position"], "portal_url": portal}, headers=t["broker"])
+        assert res.status_code == 200, res.text
+        assert res.json()["application"]["client_sections"] == _json.dumps(["financial_position"])
+    db = SessionLocal()
+    a = db.get(LoanApplication, t["app"])
+    client_email = a.user.email
+    # 2. Make it a broker-made file: the owner is the broker, the applicant has no email.
+    a.user_id = t["broker_id"]
+    a.client_invite_email = None
+    a.applicant_email = None
+    a.client_invite_sent_at = None
+    a.contact.email = None
+    a.client_sections = None
+    db.commit()
+    db.close()
+    assert sent == [client_email]
+    with TestClient(app) as tc:
+        res = tc.post(url, json={"sections": ["personal"], "portal_url": portal}, headers=t["broker"])
+        assert res.status_code == 400, res.text
+        # Refused before saving: nothing changed and nobody — least of all the broker — was emailed.
+        assert tc.get(f"/api/applications/{t['app']}", headers=t["broker"]).json()["client_sections"] is None
+        assert sent == [client_email]
+        db = SessionLocal()
+        db.get(LoanApplication, t["app"]).applicant_email = "casey.applicant@example.com"
+        db.commit()
+        db.close()
+        res = tc.post(url, json={"sections": ["personal"], "portal_url": portal}, headers=t["broker"])
+        assert res.status_code == 200, res.text
+        assert res.json()["sent_to"] == "casey.applicant@example.com"
+        assert sent[-1] == "casey.applicant@example.com"
+        assert tc.post(url, json={"sections": ["personal"], "portal_url": "https://evil.example"},
+                       headers=t["broker"]).status_code == 422
+        assert tc.post(url, json={"sections": ["personal"], "portal_url": portal}, headers=t["client"]).status_code == 403
+
+
+def test_apply_link_follows_the_signature_not_the_stage():
+    t = _client_app("approval")
+    db = SessionLocal()
+    token = db.get(LoanApplication, t["app"]).client_invite_token
+    db.close()
+    base = f"/api/public/apply/{token}"
+    h = {"X-Tenant-Slug": t["slug"]}
+    with TestClient(app) as tc:
+        assert tc.get(base, headers=h).json()["signed"] is False
+        h["X-CSRF-Token"] = tc.cookies.get("csrf_token")
+        assert tc.put(f"{base}/profile/profile/references", json={"items": [{"name": "Ref One"}]},
+                      headers=h).status_code == 200
+        res = tc.post(f"{base}/profile/sign", json={"signature_name": "Casey Ng", "agree": True}, headers=h)
+        assert res.status_code == 200, res.text
+        assert tc.get(base, headers=h).json()["signed"] is True
+        assert tc.put(f"{base}/profile/profile/references", json={"items": []}, headers=h).status_code == 400
+
+
 def test_locked_application_blocks_client_edits():
     t = _client_app()
     db = SessionLocal()

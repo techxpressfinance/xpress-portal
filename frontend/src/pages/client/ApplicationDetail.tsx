@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { awaitingApplicantSignature } from '../../lib/applicantSigned';
 import ApplicationSummaryBar from '../../components/ApplicationSummaryBar';
 import { parseSectionKeys } from '../../lib/constants';
 import { createPortal } from 'react-dom';
@@ -261,7 +262,9 @@ export default function ApplicationDetail() {
                 Edit loan details
               </Button>
             )}
-            {application.status === 'draft' && (
+            {/* Sections can be sent after Draft too, so this follows the
+                signature rather than the status alone. */}
+            {awaitingApplicantSignature(application) && (
               <Button
                 variant={allDocsUploaded ? 'success' : 'primary'}
                 size="sm"

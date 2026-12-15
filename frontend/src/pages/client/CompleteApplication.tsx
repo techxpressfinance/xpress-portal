@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { applicantHasSigned } from '../../lib/applicantSigned';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import api from '../../api/client';
 import { useToast } from '../../components/Toast';
@@ -29,7 +30,7 @@ export default function CompleteApplicationPage() {
   if (!app) return <DetailSkeleton blocks={3} />;
 
   const crumbs = <Breadcrumbs items={[{ label: 'Applications', href: '/applications' }, { label: 'Complete your application' }]} />;
-  if (app.status !== 'draft') {
+  if (applicantHasSigned(app)) {
     return (
       <div className="space-y-6 max-w-3xl">
         {crumbs}
