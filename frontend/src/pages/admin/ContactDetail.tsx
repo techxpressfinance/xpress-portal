@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useParams, Link } from 'react-router-dom';
 import api from '../../api/client';
 import { useToast } from '../../components/Toast';
+import { useDiscardGuard } from '../../hooks/useDiscardGuard';
 import { useConfirm } from '../../hooks/useConfirm';
 import { duplicateEmailOwner, useContactEmailCheck, type EmailOwner } from '../../hooks/useContactEmailCheck';
 import { Card, PageHeader, Button, Badge, Input, Select, Breadcrumbs, DatePicker, DetailSkeleton } from '../../components/ui';
@@ -351,11 +352,10 @@ function AddEntityModal({ contactId, excludeIds, onClose, onLinked }: {
 
   const typeLabel = entityType ? ENTITY_TYPE_CONFIG[entityType].label : 'Entity';
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  // Clicking outside, Escape or Cancel asks before throwing away a picked
+  // entity or a half-filled form. Escape is left to the no-ABN prompt while open.
+  const dirty = !!picked || !!role.trim() || Object.values(form).some(v => v.trim() !== '');
+  const requestClose = useDiscardGuard(dirty, onClose, { escape: !saving && !confirmingNoAbn });
 
   // Search across all entities regardless of stored type — entities created
   // before typing existed have entity_type null and must stay linkable. The
@@ -441,7 +441,7 @@ function AddEntityModal({ contactId, excludeIds, onClose, onLinked }: {
 
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="fixed inset-0 bg-black/40 backdrop-blur-sm" onClick={onClose} />
+      <div className="fixed inset-0 bg-black/40 backdrop-blur-sm" onClick={() => { if (!saving) void requestClose(); }} />
       <div className="relative w-full max-w-lg rounded-2xl bg-background border border-border p-6 shadow-xl" style={{ animation: 'fadeInUp 0.25s cubic-bezier(0.25, 0.46, 0.45, 0.94) both' }}>
         <div className="flex items-center gap-2 mb-4">
           {entityType && (
@@ -470,7 +470,7 @@ function AddEntityModal({ contactId, excludeIds, onClose, onLinked }: {
               ))}
             </div>
             <div className="flex gap-3 justify-end pt-4">
-              <Button variant="secondary" size="md" onClick={onClose}>Cancel</Button>
+              <Button variant="secondary" size="md" onClick={() => void requestClose()}>Cancel</Button>
             </div>
           </>
         )}
@@ -490,7 +490,7 @@ function AddEntityModal({ contactId, excludeIds, onClose, onLinked }: {
               <Input placeholder="e.g. director, trustee, guarantor" value={role} onChange={e => setRole(e.target.value)} />
             </div>
             <div className="flex gap-3 justify-end pt-2">
-              <Button variant="secondary" size="md" onClick={onClose} disabled={saving}>Cancel</Button>
+              <Button variant="secondary" size="md" onClick={() => void requestClose()} disabled={saving}>Cancel</Button>
               <Button variant="primary" size="md" loading={saving} onClick={linkExisting}>Link Entity</Button>
             </div>
           </div>
@@ -528,7 +528,7 @@ function AddEntityModal({ contactId, excludeIds, onClose, onLinked }: {
               <Button variant="secondary" size="md" onClick={() => { setForm(f => ({ ...f, name: query })); setMode('create'); }}>
                 + Create new {typeLabel.toLowerCase()}
               </Button>
-              <Button variant="secondary" size="md" onClick={onClose}>Cancel</Button>
+              <Button variant="secondary" size="md" onClick={() => void requestClose()}>Cancel</Button>
             </div>
           </>
         )}
@@ -568,7 +568,7 @@ function AddEntityModal({ contactId, excludeIds, onClose, onLinked }: {
               <Input placeholder="e.g. director, trustee, guarantor" value={role} onChange={e => setRole(e.target.value)} />
             </div>
             <div className="flex gap-3 justify-end pt-2">
-              <Button variant="secondary" size="md" onClick={onClose} disabled={saving}>Cancel</Button>
+              <Button variant="secondary" size="md" onClick={() => void requestClose()} disabled={saving}>Cancel</Button>
               <Button variant="primary" size="md" loading={saving} disabled={!form.name.trim()} onClick={() => createAndLink()}>
                 Create &amp; Link
               </Button>
