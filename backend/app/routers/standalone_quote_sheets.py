@@ -21,9 +21,9 @@ from app.schemas.quote_sheet import (
     QuoteSheetLinkApplication,
     QuoteSheetUpdate,
 )
-from app.services.activity_log import log_activity
 from app.services.email import send_quote_sheet_email
 from app.services.lender_pricing import apply_lender_pricing
+from app.services.quote_activity import log_quote, log_quote_edit, sheet_label, snapshot_sheet
 from app.services.quote_display import client_repayments, parse_params, repayment_range
 from app.services.quote_serializers import serialize_quote_option as _serialize_option, serialize_quote_sheet as _serialize
 from app.services.tenant_scope import get_in_tenant, get_tenant_id
@@ -120,6 +120,7 @@ def create_standalone_quote_sheet(
         )
         db.add(opt)
 
+    log_quote(db, current_user.id, "quote_sheet_created", sheet, tenant_id)
     db.commit()
     db.refresh(sheet)
     return _serialize(sheet)
@@ -152,6 +153,7 @@ def update_standalone_quote_sheet(
     _require_draft(sheet)
 
     update_data = data.model_dump(exclude_unset=True)
+    before = snapshot_sheet(sheet)
 
     if "status" in update_data:
         try:
@@ -173,6 +175,9 @@ def update_standalone_quote_sheet(
     if sheet.sheet_type == QuoteSheetType.lender_pricing:
         _sync_lender_pricing(db, sheet, sheet.input_parameters, lender_id, tenant_id)
 
+    log_quote_edit(db, current_user.id, sheet, before, tenant_id)
+    if sheet.status == QuoteSheetStatus.sent:  # only drafts get this far
+        log_quote(db, current_user.id, "quote_sheet_sent", sheet, tenant_id)
     db.commit()
     db.refresh(sheet)
     return _serialize(sheet)
@@ -189,6 +194,7 @@ def delete_standalone_quote_sheet(
 ):
     sheet = _get_sheet(db, sheet_id, tenant_id)
     _require_draft(sheet)
+    log_quote(db, current_user.id, "quote_sheet_deleted", sheet, tenant_id)
     db.delete(sheet)
     db.commit()
 
@@ -259,6 +265,7 @@ def duplicate_standalone_quote_sheet(
         )
         db.add(new_opt)
 
+    log_quote(db, current_user.id, "quote_sheet_duplicated", new_sheet, tenant_id, copied_from=sheet_label(source))
     db.commit()
     db.refresh(new_sheet)
     return _serialize(new_sheet)
@@ -401,6 +408,7 @@ def send_standalone_quote_email(
     sheet.recipient_email = data.to_email
     if data.to_name:
         sheet.recipient_name = data.to_name
+    log_quote(db, current_user.id, "quote_sheet_emailed", sheet, tenant_id, recipient=data.to_name or data.to_email)
     db.commit()
 
     return {"detail": "Quote sheet email sent"}
@@ -435,11 +443,8 @@ def link_quote_sheet_to_application(
     ) + 1
     sheet.application_id = app.id
     sheet.version = next_version
-    log_activity(
-        db, current_user.id, "quote_sheet_linked", "application", app.id,
-        {"quote_sheet_id": sheet.id, "sheet_type": sheet.sheet_type.value, "version": next_version},
-        tenant_id=tenant_id,
-    )
+    # Logged against the application now, as its sheets are.
+    log_quote(db, current_user.id, "quote_sheet_linked", sheet, tenant_id)
     db.commit()
     db.refresh(sheet)
     return _serialize(sheet)

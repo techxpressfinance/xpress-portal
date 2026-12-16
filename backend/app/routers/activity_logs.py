@@ -12,6 +12,7 @@ from app.models.loan_application import LoanApplication
 from app.models.user import User
 from app.schemas.activity_log import ActivityLogOut, PaginatedActivityLogs
 from app.services.date_filter import apply_date_range_filter
+from app.services.quote_activity import QUOTE_ACTIONS
 from app.services.tenant_scope import get_tenant_id
 
 router = APIRouter(prefix="/api/activity-logs", tags=["activity-logs"])
@@ -74,13 +75,16 @@ def list_application_activity(
         if not app:
             raise HTTPException(status_code=404, detail="Application not found")
 
+    query = db.query(ActivityLog).filter(
+        ActivityLog.entity_type == "application",
+        ActivityLog.entity_id == application_id,
+        ActivityLog.tenant_id == tenant_id,
+    )
+    # Quote edits carry the desk's pricing (rates, brokerage, lender figures).
+    if current_user.role.value in ("client", "referrer"):
+        query = query.filter(ActivityLog.action.notin_(QUOTE_ACTIONS))
     logs = (
-        db.query(ActivityLog)
-        .filter(
-            ActivityLog.entity_type == "application",
-            ActivityLog.entity_id == application_id,
-            ActivityLog.tenant_id == tenant_id,
-        )
+        query
         .order_by(ActivityLog.created_at.desc())
         .limit(200)
         .all()
