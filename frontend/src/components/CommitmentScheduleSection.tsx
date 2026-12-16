@@ -87,9 +87,13 @@ function writeStored(key: string, value: unknown) {
  *  arranged under our own name, then commitments held elsewhere — same columns,
  *  and who arranged an outside loan is never shown. The desk picks the columns
  *  and downloads it as Excel or PDF. Mounted on the contact and entity pages. */
-export default function CommitmentScheduleSection({ holderType, holderId }: {
+export default function CommitmentScheduleSection({ holderType, holderId, refreshKey = 0, onChanged }: {
   holderType: CommitmentHolderType;
   holderId: string;
+  /** Bump to reload — the page changed these same loans elsewhere (lending history). */
+  refreshKey?: number;
+  /** A line was added, edited, removed, closed or reopened here. */
+  onChanged?: () => void;
 }) {
   const { toast } = useToast();
   const confirm = useConfirm();
@@ -130,7 +134,7 @@ export default function CommitmentScheduleSection({ holderType, holderId }: {
       setLoading(false);
     }
   }, [base, toast]);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(); }, [load, refreshKey]);
 
   useEffect(() => {
     if (!pickerOpen) return;
@@ -231,6 +235,7 @@ export default function CommitmentScheduleSection({ holderType, holderId }: {
     try {
       const { data } = await api.delete<CommitmentSchedule>(`${base}/lines/${row.id}`);
       setData(data);
+      onChanged?.();
     } catch (err) {
       toast(getErrorMessage(err, 'Failed to remove the commitment'), 'error');
     }
@@ -253,6 +258,7 @@ export default function CommitmentScheduleSection({ holderType, holderId }: {
       toast(answers.length === 1 ? 'Contract closed' : `${answers.length} contracts closed`, 'success');
       setClosing(null);
       await load();
+      onChanged?.();
     } catch (err) {
       toast(getErrorMessage(err, 'Failed to close the contract'), 'error');
     } finally {
@@ -266,6 +272,7 @@ export default function CommitmentScheduleSection({ holderType, holderId }: {
     try {
       const { data } = await api.patch<CommitmentSchedule>(`${base}/lines/${row.id}`, { contract_status: status });
       setData(data);
+      onChanged?.();
     } catch (err) {
       toast(getErrorMessage(err, 'Failed to change the status'), 'error');
     }
@@ -280,6 +287,7 @@ export default function CommitmentScheduleSection({ holderType, holderId }: {
     try {
       await api.post(`/commitment-schedules/contracts/${row.id}/reopen`);
       await load();
+      onChanged?.();
     } catch (err) {
       toast(getErrorMessage(err, 'Failed to reopen the contract'), 'error');
     }
@@ -537,7 +545,7 @@ export default function CommitmentScheduleSection({ holderType, holderId }: {
           isOurs={editing.section === 'ours'}
           statuses={data?.closure_statuses}
           onClose={() => setEditing(null)}
-          onSaved={(next) => { setData(next); setEditing(null); }}
+          onSaved={(next) => { setData(next); setEditing(null); onChanged?.(); }}
         />
       )}
       {closing && (
@@ -910,7 +918,7 @@ function CommitmentLineModal({ base, row, isOurs, statuses, onClose, onSaved }: 
   );
 }
 
-type ContractStatus = 'running' | ContractClosureStatus;
+export type ContractStatus = 'running' | ContractClosureStatus;
 
 /** Running, Paid off, Refinanced — plus Sold only for a contract already
  *  marked sold, so older records still read right. */
@@ -923,7 +931,7 @@ function contractStatusOptions(current?: ContractStatus): { value: ContractStatu
   ];
 }
 
-function ContractStatusSelect({ value, onChange }: { value: ContractStatus; onChange: (next: ContractStatus) => void }) {
+export function ContractStatusSelect({ value, onChange }: { value: ContractStatus; onChange: (next: ContractStatus) => void }) {
   return (
     <select
       aria-label="Contract status"
@@ -954,7 +962,7 @@ const holderHref = (c: CommitmentContractRef) =>
  * - `resolve`: a row already shares a VIN/PPSR with these contracts.
  * - `close`: the desk closing one contract by hand.
  */
-function ContractClosureDialog({ mode, contracts, statuses, initialStatus, busy, onCancel, onConfirm, onKeepBoth }: {
+export function ContractClosureDialog({ mode, contracts, statuses, initialStatus, busy, onCancel, onConfirm, onKeepBoth }: {
   mode: 'duplicate' | 'resolve' | 'close';
   contracts: CommitmentContractRef[];
   /** The outcome already picked (from a row's status select). */

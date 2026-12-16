@@ -4,6 +4,7 @@ import { Badge, Button, Card } from '../ui';
 import { formatDate } from '../../lib/utils';
 import { LOAN_TYPE_LABELS } from '../../lib/constants';
 import type { ContactApplication, ContactDetail, LendingHistoryEntry } from '../../types';
+import { ContractStatusSelect, type ContractStatus } from '../CommitmentScheduleSection';
 
 type Props = {
   contact: ContactDetail;
@@ -11,13 +12,17 @@ type Props = {
   onNotes: () => void;
   onEditLoan: (entry: LendingHistoryEntry) => void;
   onDeleteLoan: (id: string) => void;
+  /** Running / paid off / sold / refinanced — the same closure the commitment schedule sets. */
+  onChangeLoanStatus: (entry: LendingHistoryEntry, next: ContractStatus) => void;
   onEditApplication: (app: ContactApplication) => void;
   deletingId: string | null;
 };
 const money = (amount: number) => `$${amount.toLocaleString('en-AU')}`;
 const selectClass = 'rounded-lg border border-border bg-background px-3 py-2 text-sm';
+const LOAN_STATUS_LABELS: Record<ContractStatus, string> = { running: 'Running', paid_off: 'Paid off', sold: 'Sold', refinanced: 'Refinanced' };
+const statusLabel = (s: string) => s in LOAN_STATUS_LABELS ? `External: ${LOAN_STATUS_LABELS[s as ContractStatus].toLowerCase()}` : s.replace(/_/g, ' ');
 
-export default function ContactLendingHistory({ contact, onAdd, onNotes, onEditLoan, onDeleteLoan, onEditApplication, deletingId }: Props) {
+export default function ContactLendingHistory({ contact, onAdd, onNotes, onEditLoan, onDeleteLoan, onChangeLoanStatus, onEditApplication, deletingId }: Props) {
   const navigate = useNavigate();
   const [source, setSource] = useState('all');
   const [status, setStatus] = useState('all');
@@ -32,7 +37,7 @@ export default function ContactLendingHistory({ contact, onAdd, onNotes, onEditL
     ...contact.lending_history.map(loan => ({
       key: `loan:${loan.id}`, date: loan.start_date, source: 'external', sourceLabel: 'External loan',
       title: loan.identifier || 'Loan on record', lender: loan.lender_name, amount: loan.amount,
-      status: 'recorded', roles: [loan.contact_id === contact.id ? 'Borrower' : 'Guarantor'], application: null, loan,
+      status: (loan.closure_status ?? 'running') as string, roles: [loan.contact_id === contact.id ? 'Borrower' : 'Guarantor'], application: null, loan,
     })),
   ].sort((a, b) => (b.date || '').localeCompare(a.date || '')), [contact]);
   const roles = [...new Set(rows.flatMap(row => row.roles))].sort();
@@ -45,7 +50,7 @@ export default function ContactLendingHistory({ contact, onAdd, onNotes, onEditL
     </div>
     <div className="flex flex-wrap gap-3 mb-4">
       <select aria-label="History source" className={selectClass} value={source} onChange={e => setSource(e.target.value)}><option value="all">All sources</option><option value="application">Portal applications</option><option value="settlement">Retained settlements</option><option value="external">External loans</option></select>
-      <select aria-label="History status" className={selectClass} value={status} onChange={e => setStatus(e.target.value)}><option value="all">All statuses</option>{statuses.map(s => <option key={s} value={s}>{s === 'recorded' ? 'External: status not recorded' : s.replace(/_/g, ' ')}</option>)}</select>
+      <select aria-label="History status" className={selectClass} value={status} onChange={e => setStatus(e.target.value)}><option value="all">All statuses</option>{statuses.map(s => <option key={s} value={s}>{statusLabel(s)}</option>)}</select>
       <select aria-label="Role in loan" className={selectClass} value={role} onChange={e => setRole(e.target.value)}><option value="all">All roles</option>{roles.map(r => <option key={r}>{r}</option>)}</select>
       <span className="self-center text-sm text-muted-foreground">{filtered.length} records</span>
     </div>
@@ -74,7 +79,13 @@ export default function ContactLendingHistory({ contact, onAdd, onNotes, onEditL
           <td className="py-4 pr-4">{row.application?.referrer
             ? <Link className="text-primary hover:underline" to={`/admin/referrers/${row.application.referrer.id}`}>{row.application.referrer.organization_name || row.application.referrer.full_name || 'Referrer'}</Link>
             : <span className="text-muted-foreground">{row.application ? 'Direct' : '—'}</span>}</td>
-          <td className="py-4 pr-4">{row.status === 'recorded' ? <span className="text-muted-foreground">Not recorded</span> : <Badge value={row.status} />}</td>
+          <td className="py-4 pr-4">{row.loan ? <>
+            {row.loan.contact_id === contact.id
+              ? <ContractStatusSelect value={row.status as ContractStatus} onChange={next => onChangeLoanStatus(row.loan!, next)} />
+              : <span className={row.status === 'running' ? '' : 'text-muted-foreground'}>{LOAN_STATUS_LABELS[row.status as ContractStatus]}</span>}
+            {row.loan.closed_at && <p className="text-xs text-muted-foreground mt-1">Closed {formatDate(row.loan.closed_at)}</p>}
+            {row.loan.closure_notes && <p className="text-xs text-muted-foreground mt-1 whitespace-pre-wrap max-w-[200px]">{row.loan.closure_notes}</p>}
+          </> : <Badge value={row.status} />}</td>
           <td className="py-4 pr-4 whitespace-nowrap">{row.date ? formatDate(row.date) : 'Not recorded'}<p className="text-xs text-muted-foreground">{row.loan ? 'Started' : row.application?.settled_at ? 'Settled' : row.source === 'settlement' ? 'Snapshot saved' : 'Created'}</p></td>
           <td className="py-4"><div className="flex gap-1">
             {row.loan && row.loan.contact_id === contact.id && <><Button variant="ghost" size="sm" onClick={() => onEditLoan(row.loan!)}>Edit</Button><Button variant="ghost" size="sm" loading={deletingId === row.loan.id} onClick={() => onDeleteLoan(row.loan!.id)}>Delete</Button></>}
