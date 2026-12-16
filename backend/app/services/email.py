@@ -103,47 +103,71 @@ def _get_base_html(content: str) -> str:
     </html>
     """
 
-_NON_CLIENT_ROLES = ("admin", "broker", "super_admin", "referrer")
+_STAFF_ROLES = ("admin", "broker", "super_admin")
 
 
 def _allowed_recipients(emails: list[str]) -> list[str]:
-    """Drop client recipients while CLIENT_EMAILS_ENABLED is off.
+    """Keep outside recipients out while their emails are paused.
 
-    Allowlist, not blocklist: only addresses belonging to an active staff or
-    referrer account pass, so contacts/parties/borrowers with no account are
-    blocked too. Fails closed — if the lookup errors, nothing is sent.
+    Staff (admin/broker/super_admin) always get their mail. Referral partners
+    need REFERRER_EMAILS_ENABLED; everyone else — clients, contacts, parties,
+    guarantors, borrowers — needs CLIENT_EMAILS_ENABLED. With both off the
+    portal emails internal staff only.
+
+    Allowlist, not blocklist: while clients are paused only addresses belonging
+    to an active allowed account pass, so contacts/parties/borrowers with no
+    account are blocked too. Fails closed — if the lookup errors, nothing is sent.
     """
     emails = [e for e in emails if e]
-    if CLIENT_EMAILS_ENABLED or not emails:
+    if (CLIENT_EMAILS_ENABLED and REFERRER_EMAILS_ENABLED) or not emails:
         return emails
     try:
         from sqlalchemy import func, select
 
         from app.database import SessionLocal
-        from app.models.user import User, UserRole
+        from app.models.user import User
 
         lowered = {e.strip().lower() for e in emails}
         db = SessionLocal()
         try:
             rows = db.execute(
-                select(func.lower(User.email)).where(
+                select(func.lower(User.email), User.role).where(
                     func.lower(User.email).in_(lowered),
-                    User.role.in_([UserRole(r) for r in _NON_CLIENT_ROLES]),
                     User.is_active.is_(True),
                     User.deleted_at.is_(None),
                 )
-            ).scalars().all()
+            ).all()
         finally:
             db.close()
     except Exception:
-        logger.exception("Client-email filter lookup failed; suppressing send to %s", emails)
+        logger.exception("Email recipient filter lookup failed; suppressing send to %s", emails)
         return []
-    allowed = set(rows)
-    kept = [e for e in emails if e.strip().lower() in allowed]
-    blocked = [e for e in emails if e.strip().lower() not in allowed]
+    roles: dict[str, set[str]] = {}
+    for email, role in rows:
+        roles.setdefault(email, set()).add(role.value if hasattr(role, "value") else str(role))
+
+    def allowed(email: str) -> bool:
+        held = roles.get(email.strip().lower(), set())
+        if held & set(_STAFF_ROLES):
+            return True
+        if "referrer" in held:
+            return REFERRER_EMAILS_ENABLED
+        # A client account, or no account at all (contacts, parties, borrowers).
+        return CLIENT_EMAILS_ENABLED
+
+    kept = [e for e in emails if allowed(e)]
+    blocked = [e for e in emails if not allowed(e)]
     if blocked:
-        logger.info("Client emails paused (CLIENT_EMAILS_ENABLED=false); not sending to %s", blocked)
+        logger.info("Outside emails paused (CLIENT_EMAILS_ENABLED=%s, REFERRER_EMAILS_ENABLED=%s); not sending to %s",
+                    CLIENT_EMAILS_ENABLED, REFERRER_EMAILS_ENABLED, blocked)
     return kept
+
+
+def recipient_paused(email: str) -> bool:
+    """True when email is set up but this address is held back by the
+    client / referral-partner pause — so a caller that reports "sent" can say
+    why it wasn't instead."""
+    return EMAIL_ENABLED and bool(email) and not _allowed_recipients([email])
 
 
 def _send_email(to_email: str, subject: str, body: str, html_body: Optional[str] = None, cc_emails: Optional[list[str]] = None) -> None:
@@ -1117,11 +1141,13 @@ def send_tracking_link_email(
     """Email someone their progress link. Non-blocking; returns False when email
     isn't configured so the caller can say so.
 
-    Deliberately ignores REFERRER_EMAILS_ENABLED: that pause is for automatic
-    referrer mail, and this is only ever sent because someone on the desk
-    clicked "Email link", usually with the referrer on the phone."""
+    Only ever sent because someone on the desk clicked "Email link", but the
+    client / referral-partner pause still applies: False when it holds this
+    address back (recipient_paused says which)."""
     if not EMAIL_ENABLED:
         logger.debug("Email not configured, skipping tracking link email for %s", to_email)
+        return False
+    if recipient_paused(to_email):
         return False
 
     first = (name or "").split(" ")[0] or "there"
@@ -1177,15 +1203,17 @@ def send_referrer_access_email(
     when the referrer asked for a password link from the progress page itself,
     no login half for a deactivated account.
 
-    Staff sends ignore REFERRER_EMAILS_ENABLED like the old "Email link" did;
-    the welcome email on account creation passes respect_pause so the pause
-    still covers mail nobody explicitly asked for. Returns False when nothing
-    was sent so the caller can say so."""
+    REFERRER_EMAILS_ENABLED holds back every send to a referrer account, staff
+    sends included (respect_pause is kept for the welcome email's callers).
+    Returns False when nothing was sent so the caller can say so —
+    recipient_paused tells a pause from email not being set up."""
     if respect_pause and not REFERRER_EMAILS_ENABLED:
         logger.debug("Referrer emails paused, skipping referrer access email for %s", to_email)
         return False
     if not EMAIL_ENABLED:
         logger.debug("Email not configured, skipping referrer access email for %s", to_email)
+        return False
+    if recipient_paused(to_email):
         return False
 
     first = (name or "").split(" ")[0] or "there"
