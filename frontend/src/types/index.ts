@@ -1825,6 +1825,11 @@ export interface LendingHistoryEntry {
   guaranteed_by_contact_id: string | null;
   guaranteed_by_name: string | null;
   notes: string | null;
+  /** Paid off / sold / refinanced — set from either this table or the
+   *  commitment schedule. null = still running. */
+  closure_status: ContractClosureStatus | null;
+  closed_at: string | null;
+  closure_notes: string | null;
   created_at: string;
   updated_at: string;
 }

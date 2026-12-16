@@ -20,7 +20,7 @@ from app.models.tracking_link import TrackingLink
 from app.models.user import User, UserRole
 from app.services import tracking_links as links
 from app.services.activity_log import log_activity
-from app.services.email import send_referrer_access_email, send_tracking_link_email
+from app.services.email import recipient_paused, send_referrer_access_email, send_tracking_link_email
 from app.services.tenant_scope import get_tenant_id
 
 router = APIRouter(prefix="/api/tracking-links", tags=["tracking-links"])
@@ -77,12 +77,19 @@ def _require_referrer(referrer: Optional[User]) -> User:
     return referrer
 
 
+def _not_sent(to: str) -> None:
+    if recipient_paused(to):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="Emails to clients and referral partners are paused — copy the link and send it yourself.")
+    raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Email isn't configured on this server")
+
+
 def _send(link: TrackingLink, to: Optional[str], name: str, *, for_referrer: bool, deal_label: Optional[str]) -> None:
     to = _usable_email(to)
     if not to:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="There's no email address on file to send it to")
     if not send_tracking_link_email(to, name, links.link_url(link), for_referrer=for_referrer, deal_label=deal_label):
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Email isn't configured on this server")
+        _not_sent(to)
 
 
 def _application_label(application: LoanApplication) -> str:
@@ -151,7 +158,7 @@ def email_referrer_link(
     link = links.get_or_create(db, tenant_id, links.KIND_REFERRER, referrer_id=referrer.id, created_by_id=current_user.id)
     login = links.issue_login_link(referrer, staff=True)
     if not send_referrer_access_email(to, referrer.full_name, progress_url=links.link_url(link), login=login):
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Email isn't configured on this server")
+        _not_sent(to)
     log_activity(db, current_user.id, "tracking_link_emailed", "user", referrer.id,
                  {"kind": "referrer", "login": login["action"] if login else None}, tenant_id=tenant_id)
     db.commit()

@@ -51,6 +51,10 @@ class LendingHistoryEntryOut(BaseModel):
     guaranteed_by_contact_id: Optional[str]
     guaranteed_by_name: Optional[str] = None
     notes: Optional[str]
+    # None = running; otherwise how the contract ended (see ContractClosure).
+    closure_status: Optional[str] = None
+    closed_at: Optional[datetime] = None
+    closure_notes: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 

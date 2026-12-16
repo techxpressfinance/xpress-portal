@@ -12,7 +12,7 @@ import { APPLICATION_STATUSES } from '../../types';
 import TrustNoAbnDialog from '../../components/TrustNoAbnDialog';
 import SettlementChecklistDialog from '../../components/SettlementChecklistDialog';
 import ArrearsSection from '../../components/arrears/ArrearsSection';
-import CommitmentScheduleSection from '../../components/CommitmentScheduleSection';
+import CommitmentScheduleSection, { ContractClosureDialog, type ContractClosureAnswer, type ContractStatus } from '../../components/CommitmentScheduleSection';
 import PortalAccess from '../../components/clients/PortalAccess';
 import ContactLendingHistory from '../../components/clients/ContactLendingHistory';
 import ReferrerHistory from '../../components/ReferrerHistory';
@@ -911,6 +911,12 @@ export default function ContactDetail() {
   const [editingApp, setEditingApp] = useState<ContactApplication | null>(null);
   const [lendingModal, setLendingModal] = useState<{ entry: LendingHistoryEntry | null } | null>(null);
   const [deletingEntryId, setDeletingEntryId] = useState<string | null>(null);
+  // Lending history and the commitment schedule show the same loans: bumping
+  // this reloads the schedule after a change made in lending history.
+  const [scheduleKey, setScheduleKey] = useState(0);
+  const refreshSchedule = () => setScheduleKey(k => k + 1);
+  const [closingLoan, setClosingLoan] = useState<{ entry: LendingHistoryEntry; status: ContractStatus } | null>(null);
+  const [closingLoanBusy, setClosingLoanBusy] = useState(false);
   const [addingEntity, setAddingEntity] = useState(false);
   const [unlinkingOrgId, setUnlinkingOrgId] = useState<string | null>(null);
 
@@ -944,6 +950,7 @@ export default function ContactDetail() {
     try {
       await api.delete(`/contacts/${contact.id}/lending-history/${entryId}`);
       setContact(prev => prev ? { ...prev, lending_history: prev.lending_history.filter(e => e.id !== entryId) } : prev);
+      refreshSchedule();
       toast('Lending entry deleted', 'success');
     } catch (err) {
       toast(getErrorMessage(err, 'Failed to delete entry'), 'error');
@@ -956,6 +963,45 @@ export default function ContactDetail() {
     const { data } = await api.get<ContactDetailType>(`/contacts/${id}`);
     setContact(data);
   }, [id]);
+
+  // Running ↔ paid off / sold / refinanced, from the lending history table.
+  // Closing a running loan asks for notes first (same dialog as the schedule).
+  const handleLoanStatus = async (entry: LendingHistoryEntry, next: ContractStatus) => {
+    const current: ContractStatus = entry.closure_status ?? 'running';
+    if (next === current) return;
+    if (current === 'running') { setClosingLoan({ entry, status: next }); return; }
+    if (next === 'running' && !(await confirm({
+      title: 'Reopen this loan?',
+      message: `${entry.lender_name} — $${entry.amount.toLocaleString('en-AU')} goes back on the commitment schedule as an active commitment.`,
+      confirmText: 'Reopen',
+    }))) return;
+    try {
+      if (next === 'running') await api.post(`/commitment-schedules/contracts/${entry.id}/reopen`);
+      // Closed → another closed outcome keeps its notes.
+      else await api.patch(`/commitment-schedules/contact/${entry.contact_id}/lines/${entry.id}`, { contract_status: next });
+      await reload();
+      refreshSchedule();
+    } catch (err) {
+      toast(getErrorMessage(err, 'Failed to change the status'), 'error');
+    }
+  };
+
+  const closeLoan = async (answers: ContractClosureAnswer[]) => {
+    setClosingLoanBusy(true);
+    try {
+      for (const a of answers) {
+        await api.post(`/commitment-schedules/contracts/${a.line_id}/close`, { status: a.status, notes: a.notes || null });
+      }
+      setClosingLoan(null);
+      toast('Loan closed', 'success');
+      await reload();
+      refreshSchedule();
+    } catch (err) {
+      toast(getErrorMessage(err, 'Failed to close the loan'), 'error');
+    } finally {
+      setClosingLoanBusy(false);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -1030,7 +1076,7 @@ export default function ContactDetail() {
       </section>
 
       <section id="lending-history" className="scroll-mt-6">
-        <ContactLendingHistory key={contact.id} contact={contact} onAdd={() => setLendingModal({ entry: null })} onNotes={() => setShowNotesHistory(true)} onEditLoan={entry => setLendingModal({ entry })} onDeleteLoan={handleDeleteLendingEntry} onEditApplication={setEditingApp} deletingId={deletingEntryId} />
+        <ContactLendingHistory key={contact.id} contact={contact} onAdd={() => setLendingModal({ entry: null })} onNotes={() => setShowNotesHistory(true)} onEditLoan={entry => setLendingModal({ entry })} onDeleteLoan={handleDeleteLendingEntry} onChangeLoanStatus={(entry, next) => void handleLoanStatus(entry, next)} onEditApplication={setEditingApp} deletingId={deletingEntryId} />
       </section>
       <ClawbackHistory key={`cb-${contact.id}`} contactId={contact.id} />
       {/* Who brought each of this client's loans in, and how that changed. */}
@@ -1060,7 +1106,7 @@ export default function ContactDetail() {
           emptyText="None of this client's applications has been credited to a referrer."
         />
       </Card></section>
-      <CommitmentScheduleSection key={`cs-${contact.id}`} holderType="contact" holderId={contact.id} />
+      <CommitmentScheduleSection key={`cs-${contact.id}`} holderType="contact" holderId={contact.id} refreshKey={scheduleKey} onChanged={() => { reload().catch(() => {}); }} />
       {showNotesHistory && id && <NotesHistoryModal subject={{ type: 'contact', id }} onClose={() => setShowNotesHistory(false)} />}
       {/* Companies */}
       <section id="entities" className="scroll-mt-6"><Card>
@@ -1228,6 +1274,22 @@ export default function ContactDetail() {
         />
       )}
 
+      {closingLoan && (
+        <ContractClosureDialog
+          mode="close"
+          contracts={[{
+            id: closingLoan.entry.id, holder_type: 'contact', holder_id: closingLoan.entry.contact_id,
+            holder_name: contact ? `${contact.first_name} ${contact.last_name}`.trim() : '',
+            lender_name: closingLoan.entry.lender_name, contract_number: closingLoan.entry.identifier,
+            settled_date: closingLoan.entry.start_date, amount: closingLoan.entry.amount, ours: false, matched: [],
+          }]}
+          initialStatus={closingLoan.status === 'running' ? undefined : closingLoan.status}
+          busy={closingLoanBusy}
+          onCancel={() => setClosingLoan(null)}
+          onConfirm={(answers) => void closeLoan(answers)}
+        />
+      )}
+
       {lendingModal && contact && (
         <LendingEntryModal
           contactId={contact.id}
@@ -1241,6 +1303,7 @@ export default function ContactDetail() {
                 : prev.lending_history.map(e => e.id === saved.id ? saved : e),
             } : prev);
             setLendingModal(null);
+            refreshSchedule();
           }}
         />
       )}

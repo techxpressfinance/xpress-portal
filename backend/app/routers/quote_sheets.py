@@ -14,6 +14,7 @@ from app.models.quote_sheet import QuoteOption, QuoteSheet, QuoteSheetStatus, Qu
 from app.models.user import User
 from app.services.access_control import check_application_access
 from app.services.lender_pricing import apply_lender_pricing
+from app.services.quote_activity import log_quote, log_quote_edit, sheet_label, snapshot_sheet
 from app.services.quote_display import serialize_quote_sheet_for_client
 from app.services.quote_serializers import serialize_quote_option as _serialize_option, serialize_quote_sheet as _serialize
 from app.schemas.quote_sheet import (
@@ -138,6 +139,7 @@ def create_quote_sheet(
         )
         db.add(opt)
 
+    log_quote(db, current_user.id, "quote_sheet_created", sheet, tenant_id)
     db.commit()
     db.refresh(sheet)
     return _serialize(sheet)
@@ -184,6 +186,7 @@ def update_quote_sheet(
     _require_draft(sheet)
 
     update_data = data.model_dump(exclude_unset=True)
+    before = snapshot_sheet(sheet)
 
     if "status" in update_data:
         try:
@@ -205,6 +208,9 @@ def update_quote_sheet(
     if sheet.sheet_type == QuoteSheetType.lender_pricing:
         _sync_lender_pricing(db, sheet, sheet.input_parameters, lender_id, tenant_id)
 
+    log_quote_edit(db, current_user.id, sheet, before, tenant_id)
+    if sheet.status == QuoteSheetStatus.sent:  # only drafts get this far
+        log_quote(db, current_user.id, "quote_sheet_sent", sheet, tenant_id)
     db.commit()
     db.refresh(sheet)
     return _serialize(sheet)
@@ -224,6 +230,7 @@ def delete_quote_sheet(
     check_application_access(app, current_user, db=db)
     sheet = _get_sheet(db, app_id, sheet_id)
     _require_draft(sheet)
+    log_quote(db, current_user.id, "quote_sheet_deleted", sheet, tenant_id)
     db.delete(sheet)
     db.commit()
 
@@ -285,6 +292,7 @@ def duplicate_quote_sheet(
         )
         db.add(new_opt)
 
+    log_quote(db, current_user.id, "quote_sheet_duplicated", new_sheet, tenant_id, copied_from=sheet_label(source))
     db.commit()
     db.refresh(new_sheet)
     return _serialize(new_sheet)

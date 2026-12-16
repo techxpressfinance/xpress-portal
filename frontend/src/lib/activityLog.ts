@@ -49,13 +49,33 @@ export const FIELD_LABELS: Record<string, string> = {
   license_number: 'License number',
   full_name: 'Full name',
   organization_name: 'Organization',
+  // Quote sheet inputs
+  broker_notes: 'Broker notes',
+  recipient_name: 'Recipient',
+  recipient_email: 'Recipient email',
+  asset_price: 'Asset price',
+  deposit_percent: 'Deposit %',
+  deposit_amount: 'Deposit',
+  trade_in_amount: 'Trade-in',
+  payout_amount: 'Payout',
+  interest_rate: 'Interest rate',
+  brokerage_amount: 'Brokerage',
+  balloon_percent: 'Balloon %',
+  balloon_amount: 'Balloon',
+  term_months: 'Term (months)',
+  vir_fee: 'VIR fee',
+  ppsr_fee: 'PPSR fee',
+  gst_percent: 'GST %',
+  lender_accepts_shortfall: 'Lender accepts shortfall',
+  lender_acceptance_notes: 'Lender acceptance notes',
+  shortfall_bypass_notes: 'Shortfall bypass notes',
 };
 
 /** Values for these read as currency. */
 const MONEY_FIELDS = new Set(['amount', 'gross_income', 'business_monthly_sales']);
 
 /** Keys handled explicitly by `describeActivity`, so the generic pass skips them. */
-const CONSUMED_KEYS = new Set(['from', 'to', 'fields', 'changes']);
+const CONSUMED_KEYS = new Set(['from', 'to', 'fields', 'changes', 'quote_sheet_id', 'sheet_type']);
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -144,7 +164,9 @@ function toFieldChange(entry: unknown): FieldChange | null {
 
 export function describeActivity(log: Pick<ActivityLog, 'action' | 'details'>): ActivityDescription {
   const details = parseDetails(log);
-  const empty: ActivityDescription = { summary: '', changes: [], fields: [] };
+  // Quote sheet entries name the sheet ("Lender pricing v2 — Hilux") above their changes.
+  const quote = typeof details.quote === 'string' ? details.quote : null;
+  const empty: ActivityDescription = { summary: quote ?? '', changes: [], fields: [] };
 
   // 1. Before/after change.
   const from = formatValue('from', details.from);
@@ -170,6 +192,11 @@ export function describeActivity(log: Pick<ActivityLog, 'action' | 'details'>): 
   }
 
   // 3. Well-known shapes that read better than a generic key/value dump.
+  if (quote) {
+    const copiedFrom = formatValue('copied_from', details.copied_from);
+    const recipient = formatValue('recipient', details.recipient);
+    return { ...empty, summary: [quote, copiedFrom && `copy of ${copiedFrom}`, recipient && `to ${recipient}`].filter(Boolean).join(' · ') };
+  }
   const filename = typeof details.filename === 'string' ? details.filename : null;
   if (filename) {
     const docType = formatValue('doc_type', details.doc_type);
@@ -235,6 +262,8 @@ export function activityEntityLink(log: Pick<ActivityLog, 'action' | 'entity_typ
     }
     case 'task':
       return { to: `/admin/tasks/${log.entity_id}`, label: 'View task' };
+    case 'quote_sheet':
+      return { to: '/admin/quotes', label: 'View quotes' };
     case 'kanban_board':
     case 'kanban_column':
       return { to: '/admin/board', label: 'View board' };

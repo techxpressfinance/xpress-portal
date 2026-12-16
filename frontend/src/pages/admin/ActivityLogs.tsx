@@ -82,6 +82,8 @@ export default function ActivityLogs() {
             <option value="broker_unassigned">Broker Removed</option>
             <option value="document_verified">Document Verified</option>
             <option value="broker_completed">Broker Completed</option>
+            <option value="quote_sheet_created">Quote Sheet Created</option>
+            <option value="quote_sheet_updated">Quote Sheet Edited</option>
           </Select>
           <div className="w-52">
             <label htmlFor="log-client" className="mb-1.5 block text-[13px] font-medium text-[var(--led-ink-2)]">Client</label>

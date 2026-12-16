@@ -879,6 +879,11 @@ def _serialize_lending_entry(entry: LendingHistoryEntry, guarantor_name: Optiona
         "guaranteed_by_contact_id": entry.guaranteed_by_contact_id,
         "guaranteed_by_name": guarantor_name,
         "notes": entry.notes,
+        # Paid off / sold / refinanced — the same closure the commitment
+        # schedule sets (services/contract_registry.py). None = running.
+        "closure_status": entry.closure_status,
+        "closed_at": entry.closed_at,
+        "closure_notes": entry.closure_notes,
         "created_at": entry.created_at,
         "updated_at": entry.updated_at,
     }

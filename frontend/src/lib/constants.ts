@@ -182,6 +182,14 @@ export const ACTION_LABELS: Record<string, string> = {
   // Alerts
   alert_created: 'Created alert',
   alert_deleted: 'Deleted alert',
+  // Quote sheets (client quotes and lender pricing)
+  quote_sheet_created: 'Created quote sheet',
+  quote_sheet_updated: 'Edited quote sheet',
+  quote_sheet_sent: 'Sent quote to client',
+  quote_sheet_deleted: 'Deleted quote sheet',
+  quote_sheet_duplicated: 'Duplicated quote sheet',
+  quote_sheet_emailed: 'Emailed quote sheet',
+  quote_sheet_linked: 'Linked quote to application',
 };
 
 export const ACTION_ICON_CONFIG: Record<string, { bg: string; icon: React.ReactNode }> = {

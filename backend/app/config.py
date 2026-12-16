@@ -62,14 +62,15 @@ SES_FROM_EMAIL = os.getenv("SES_FROM_EMAIL", "")
 SES_CONFIGURATION_SET = os.getenv("SES_CONFIGURATION_SET", "")
 EMAIL_ENABLED = bool(SES_FROM_EMAIL)
 
-# Referrer-facing emails (welcome, onboarding invite, direct-engagement thank-you)
-# — paused for now. Set REFERRER_EMAILS_ENABLED=true to resume sending to referrers.
+# Referral-partner emails — paused for now. While false, nothing is sent to a
+# referrer account (welcome, invites, stage updates, tracking links, password
+# resets). Set REFERRER_EMAILS_ENABLED=true to resume. Staff (admin/broker)
+# emails are never paused by these two flags — only SES_FROM_EMAIL='' stops them.
 REFERRER_EMAILS_ENABLED = os.getenv("REFERRER_EMAILS_ENABLED", "false").lower() == "true"
 
-# Client-facing emails — paused for now. While false, every outgoing email is
-# restricted to staff (admin/broker/super_admin) and referrer accounts; anyone
-# else (client users, contacts, parties, guarantors, borrowers on tracking links)
-# is dropped at send time. Set CLIENT_EMAILS_ENABLED=true to resume.
+# Client-facing emails — paused for now. While false, anyone who isn't staff or
+# a referrer (client users, contacts, parties, guarantors, borrowers on tracking
+# links) is dropped at send time. Set CLIENT_EMAILS_ENABLED=true to resume.
 CLIENT_EMAILS_ENABLED = os.getenv("CLIENT_EMAILS_ENABLED", "false").lower() == "true"
 
 # OpenAI / LLM analysis - optional, analysis feature disabled if no key

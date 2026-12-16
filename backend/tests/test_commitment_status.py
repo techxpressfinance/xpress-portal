@@ -120,3 +120,36 @@ def test_paid_off_loans_in_the_download():
             assert "PAID OFF — LOANS BY OTHER BROKERS / DIRECT" in full
             assert "Outside Bank" in full and "Our Lender" in full
             assert any(v.startswith("Paid off ") for v in full) and any(v.startswith("Refinanced ") for v in full)
+
+
+def test_lending_history_shows_the_same_status():
+    """A historical loan on the contact page is the same contract as its
+    schedule line: closing it on either side shows in the contact's lending
+    history, with the date and notes."""
+    h, contact_id = _setup()
+    with TestClient(app) as tc:
+        res = tc.post(f"/api/contacts/{contact_id}/lending-history", json={"lender_name": "Westpac", "amount": 32500}, headers=h)
+        assert res.status_code == 201, res.text
+        entry = res.json()
+        assert entry["closure_status"] is None
+
+        def history():
+            return {e["id"]: e for e in tc.get(f"/api/contacts/{contact_id}", headers=h).json()["lending_history"]}
+
+        res = tc.post(f"/api/commitment-schedules/contracts/{entry['id']}/close",
+                      json={"status": "paid_off", "notes": "payout letter on file"}, headers=h)
+        assert res.status_code == 200, res.text
+        closed = history()[entry["id"]]
+        assert closed["closure_status"] == "paid_off"
+        assert closed["closure_notes"] == "payout letter on file"
+        assert closed["closed_at"]
+
+        # Switched to another outcome from the schedule's line — notes kept.
+        tc.patch(f"/api/commitment-schedules/contact/{contact_id}/lines/{entry['id']}", json={"contract_status": "refinanced"}, headers=h)
+        switched = history()[entry["id"]]
+        assert switched["closure_status"] == "refinanced"
+        assert switched["closure_notes"] == "payout letter on file"
+
+        assert tc.post(f"/api/commitment-schedules/contracts/{entry['id']}/reopen", headers=h).status_code == 200
+        reopened = history()[entry["id"]]
+        assert reopened["closure_status"] is None and reopened["closed_at"] is None
