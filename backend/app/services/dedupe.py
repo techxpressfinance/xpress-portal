@@ -23,8 +23,10 @@ from app.models.settled_deal_snapshot import SettledDealParty
 from app.models.contact import Contact, ContactOrganization, Organization
 from app.models.contact_history import ContactAddress, ContactEmployment
 from app.models.client_alert import ClientAlert
+from app.models.application_note_share import ApplicationNoteShare
 from app.models.entity_note import EntityNote
 from app.models.lead import Lead
+from app.models.lending_guarantor import LendingGuarantor
 from app.models.lending_history_entry import LendingHistoryEntry
 from app.models.loan_applicant import ApplicationGuarantor, LoanApplicant
 from app.models.loan_application import LoanApplication
@@ -361,6 +363,31 @@ def _merge_notes(primary, duplicates: list) -> None:
         primary.notes = "\n".join(unique)
 
 
+def _repoint_note_shares(db: Session, column, primary_id: str, dup_ids: list[str]) -> None:
+    """Move loan-note shares onto the surviving record; a note already shared
+    with it keeps that one share."""
+    have = {sh.note_id for sh in db.query(ApplicationNoteShare).filter(column == primary_id)}
+    for share in db.query(ApplicationNoteShare).filter(column.in_(dup_ids)).all():
+        if share.note_id in have:
+            db.delete(share)
+        else:
+            setattr(share, column.key, primary_id)
+            have.add(share.note_id)
+
+
+def _repoint_lending_guarantors(db: Session, primary_id: str, dup_ids: list[str]) -> None:
+    """Move loan-line guarantees onto the surviving contact; a line it already
+    guarantees keeps that one guarantee."""
+    have = {g.entry_id for g in db.query(LendingGuarantor).filter(LendingGuarantor.contact_id == primary_id)}
+    for link in db.query(LendingGuarantor).filter(LendingGuarantor.contact_id.in_(dup_ids)).all():
+        if link.entry_id in have:
+            db.delete(link)
+        else:
+            link.contact_id = primary_id
+            have.add(link.entry_id)
+    db.flush()
+
+
 def merge_contacts(db: Session, primary: Contact, duplicates: list[Contact]) -> None:
     """Merge duplicates into primary: fill empty fields, repoint every FK, delete dups.
 
@@ -405,11 +432,12 @@ def merge_contacts(db: Session, primary: Contact, duplicates: list[Contact]) -> 
     _merge_profile(db, primary, duplicates)
 
     dup_ids = [d.id for d in duplicates]
+    _repoint_note_shares(db, ApplicationNoteShare.contact_id, primary.id, dup_ids)
+    _repoint_lending_guarantors(db, primary.id, dup_ids)
     for model, column in (
         (LoanApplication, LoanApplication.contact_id),
         (LoanApplicant, LoanApplicant.contact_id),
         (LendingHistoryEntry, LendingHistoryEntry.contact_id),
-        (LendingHistoryEntry, LendingHistoryEntry.guaranteed_by_contact_id),
         (TrustParty, TrustParty.contact_id),
         (Lead, Lead.contact_id),
         (LoanApplication, LoanApplication.referred_by_contact_id),
@@ -512,6 +540,7 @@ def merge_organizations(db: Session, primary: Organization, duplicates: list[Org
     db.query(EntityNote).filter(EntityNote.organization_id.in_(dup_ids)).update(
         {"organization_id": primary.id}, synchronize_session="fetch"
     )
+    _repoint_note_shares(db, ApplicationNoteShare.organization_id, primary.id, dup_ids)
     # Address history: the primary keeps its own; with none, it takes the first
     # duplicate's that has one (two histories can't be spliced sensibly).
     has_history = db.query(OrganizationAddress.id).filter(OrganizationAddress.organization_id == primary.id).first()

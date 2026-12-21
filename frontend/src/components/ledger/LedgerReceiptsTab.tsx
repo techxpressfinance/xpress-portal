@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import api from '../../api/client';
 import { useToast } from '../Toast';
 import { useConfirm } from '../../hooks/useConfirm';
-import { Button, Card } from '../ui';
+import { Button, Card, DatePicker } from '../ui';
 import { formatDate, getErrorMessage } from '../../lib/utils';
 import { formatLedgerMoney } from '../../lib/ledger';
 import type { LedgerReceipt, LedgerReceiptsResponse } from '../../types';
@@ -142,7 +142,7 @@ export default function LedgerReceiptsTab({ range, isOwner }: { range: { from: s
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="block">
               <span className={labelCls}>Received on</span>
-              <input type="date" className={inputCls} value={draft.received_on} onChange={(e) => setDraft({ ...draft, received_on: e.target.value })} />
+              <DatePicker className={inputCls} value={draft.received_on} onChange={(v) => setDraft({ ...draft, received_on: v })} />
             </label>
             <label className="block">
               <span className={labelCls}>Amount</span>

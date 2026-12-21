@@ -134,12 +134,6 @@ export async function downloadNotesHistoryDocx(
   if (summary.byLender.length) summary.byLender.forEach((r) => children.push(para(`${r.label} ×${r.count}`, { size: 20, after: 20 })));
   else children.push(para('No lender declines recorded', { color: MUTED, size: 20 }));
 
-  if (history.hidden_count > 0) {
-    children.push(para(
-      `${history.hidden_count} other loan${history.hidden_count === 1 ? ' is' : 's are'} handled by other brokers and not included.`,
-      { color: MUTED, size: 18, italics: true, before: 120 },
-    ));
-  }
 
   // Detail
   if (layout === 'by_loan') {

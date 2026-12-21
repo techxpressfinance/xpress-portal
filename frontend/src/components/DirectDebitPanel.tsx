@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAutosave } from '../lib/useAutosave';
 import api from '../api/client';
 import { useToast } from './Toast';
-import { Button, Card, Input } from './ui';
+import { Button, Card, DatePicker, Input } from './ui';
 import DirectDebitPrint, { type DirectDebitLender } from './print/DirectDebitPrint';
 import { lenderLogoDataUrl } from '../lib/lenderLogo';
 import { applicantCounterpart, applicantDisplayName, applicantName, isCompanyApplicant } from '../lib/applicantName';
@@ -202,11 +202,10 @@ export default function DirectDebitPanel({
           )}
 
           <div>
-            <Input
+            <DatePicker
               label="Settlement date"
-              type="date"
               value={statement.settlementDate ?? ''}
-              onChange={(e) => update({ settlement_date: e.target.value || null })}
+              onChange={(v) => update({ settlement_date: v || null })}
             />
             <p className="mt-1 text-[12px] text-muted-foreground">
               {statement.advance

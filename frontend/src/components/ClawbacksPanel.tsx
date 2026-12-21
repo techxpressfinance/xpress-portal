@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import api from '../api/client';
 import { useToast } from './Toast';
 import { useConfirm } from '../hooks/useConfirm';
-import { Button, Card, Input } from './ui';
+import { Button, Card, DatePicker, Input } from './ui';
 import { fmtCurrency } from '../lib/lenderPricing';
 import { formatDate, getErrorMessage } from '../lib/utils';
 import type { Clawback } from '../types';
@@ -142,12 +142,11 @@ export default function ClawbacksPanel({ applicationId, settled, onChanged }: {
       {editing && (
         <div className="mt-4 rounded-xl border border-border bg-secondary/40 p-4 space-y-3">
           <div className="grid gap-3 sm:grid-cols-2">
-            <Input
+            <DatePicker
               label="Date clawed back"
-              type="date"
               max={today()}
               value={form.clawback_date}
-              onChange={(e) => setForm((f) => ({ ...f, clawback_date: e.target.value }))}
+              onChange={(v) => setForm((f) => ({ ...f, clawback_date: v }))}
               error={form.clawback_date > today() ? "Can't be in the future" : undefined}
             />
             <Input

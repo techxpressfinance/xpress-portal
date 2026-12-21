@@ -66,14 +66,14 @@ PARTIAL = frozenset({
 })
 CLEAR = frozenset({
     "activity_logs", "application_brokers", "application_calculators", "application_clawbacks",
-    "application_guarantors", "application_notes", "application_referrer_changes", "application_stage_placements",
+    "application_guarantors", "application_note_shares", "application_notes", "application_referrer_changes", "application_stage_placements",
     "approval_conditions", "arrears_attachments", "arrears_contact_attempts", "arrears_events",
     "arrears_record_lenders", "arrears_records", "arrears_snapshots", "checklist_items", "client_alerts",
     "client_messages", "contact_addresses", "contact_employments", "contact_organizations", "contacts",
     "direct_messages", "document_requests", "documents", "entity_notes", "external_referrals",
     "lead_stage_placements", "leads", "ledger_audit_events", "ledger_deal_shares", "ledger_deals", "ledger_grants",
     "ledger_invoices", "ledger_months", "ledger_payees", "ledger_payments", "ledger_receipts", "ledger_settings",
-    "lender_submissions", "lending_history_entries", "loan_applicants", "loan_applications", "notification_outbox",
+    "lender_submissions", "lending_guarantors", "lending_history_entries", "loan_applicants", "loan_applications", "notification_outbox",
     "notifications", "organization_addresses", "organizations", "quote_options", "quote_sheets", "referrals",
     "service_request_attachments", "service_request_brokers", "service_request_checklist_items",
     "service_request_notes", "service_request_orders", "service_requests", "settled_deal_parties",

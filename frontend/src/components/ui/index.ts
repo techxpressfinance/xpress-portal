@@ -18,6 +18,7 @@ export { TableSkeleton, ListSkeleton, DetailSkeleton, ChartSkeleton } from './Sk
 export { default as EmptyState } from './EmptyState';
 export { default as Breadcrumbs } from './Breadcrumbs';
 export { default as DatePicker } from './DatePicker';
+export { default as MonthPicker } from './MonthPicker';
 export { default as LoanTypeIcon } from './LoanTypeIcon';
 export { default as AssetHoverIcon } from './AssetHoverIcon';
 export { default as InviteLinkBox } from './InviteLinkBox';

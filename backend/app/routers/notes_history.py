@@ -20,12 +20,13 @@ from app.database import get_db
 from app.middleware.auth import require_role
 from app.models.application_broker import ApplicationBroker
 from app.models.application_note import ApplicationNote
+from app.models.application_note_share import ApplicationNoteShare
 from app.models.contact import Contact, Organization
 from app.models.decline_reason import DeclineReason
 from app.models.lender_submission import LenderSubmission
 from app.models.loan_applicant import ApplicationGuarantor
 from app.models.loan_application import LoanApplication
-from app.models.user import User, UserRole
+from app.models.user import User
 from app.routers.application_notes import _note_to_out
 from app.services.activity_log import log_activity
 from app.services.tenant_scope import get_tenant_id
@@ -84,24 +85,6 @@ def _org_names(db: Session, org_ids: set[str]) -> dict[str, str]:
     return dict(db.query(Organization.id, Organization.name).filter(Organization.id.in_(org_ids)).all())
 
 
-def _visible_to(apps: list[LoanApplication], current_user: User, db: Session) -> list[LoanApplication]:
-    """Admins see every loan. A broker sees loans assigned to them, or to nobody —
-    not loans another broker is handling."""
-    if current_user.role != UserRole.broker or not apps:
-        return apps
-    assigned: dict[str, set[str]] = {}
-    for app_id, broker_id in db.query(ApplicationBroker.application_id, ApplicationBroker.broker_id).filter(
-        ApplicationBroker.application_id.in_([a.id for a in apps])
-    ):
-        assigned.setdefault(app_id, set()).add(broker_id)
-    visible = []
-    for app in apps:
-        brokers = assigned.get(app.id, set()) | ({app.assigned_broker_id} if app.assigned_broker_id else set())
-        if not brokers or current_user.id in brokers:
-            visible.append(app)
-    return visible
-
-
 def _submission_out(sub: LenderSubmission) -> dict:
     return {
         "id": sub.id,
@@ -137,7 +120,43 @@ def _broker_names(db: Session, apps: list[LoanApplication]) -> dict[str, list[st
     return names
 
 
-def _history(db: Session, roles: dict[str, list[str]], current_user: User, tenant_id: str) -> dict:
+SHARED_ROLE = "Notes shared"
+
+
+def _shared_notes(db: Session, column, subject_id: str, tenant_id: str) -> dict[str, set[str]]:
+    """application id → ids of its notes shared with this contact or entity."""
+    out: dict[str, set[str]] = {}
+    for note_id, app_id in (
+        db.query(ApplicationNote.id, ApplicationNote.application_id)
+        .join(ApplicationNoteShare, ApplicationNoteShare.note_id == ApplicationNote.id)
+        .filter(column == subject_id, ApplicationNoteShare.tenant_id == tenant_id)
+    ):
+        out.setdefault(app_id, set()).add(note_id)
+    return out
+
+
+def _with_shared(roles: dict[str, list[str]], shared: dict[str, set[str]]) -> tuple[dict[str, list[str]], dict[str, set[str]]]:
+    """Add the loans this subject only has notes shared from. Returns the roles
+    and, for those loans, the only notes the export may show."""
+    only: dict[str, set[str]] = {}
+    roles = {k: list(v) for k, v in roles.items()}
+    for app_id, note_ids in shared.items():
+        if app_id not in roles:
+            roles[app_id] = [SHARED_ROLE]
+            only[app_id] = note_ids
+    return roles, only
+
+
+def _history(
+    db: Session,
+    roles: dict[str, list[str]],
+    current_user: User,
+    tenant_id: str,
+    only_notes: Optional[dict[str, set[str]]] = None,
+) -> dict:
+    """``only_notes`` limits a loan to just those notes: the loans the subject is
+    not a party to, but has had notes shared from."""
+    only_notes = only_notes or {}
     apps = (
         db.query(LoanApplication)
         .filter(
@@ -148,7 +167,8 @@ def _history(db: Session, roles: dict[str, list[str]], current_user: User, tenan
         .order_by(LoanApplication.created_at.desc())
         .all()
     ) if roles else []
-    visible = _visible_to(apps, current_user, db)
+    # Every broker sees every loan; only personal notes stay with their author.
+    visible = apps
     ids = [a.id for a in visible]
 
     notes_by_app: dict[str, list[dict]] = {}
@@ -162,6 +182,8 @@ def _history(db: Session, roles: dict[str, list[str]], current_user: User, tenan
         )
         for note in notes:
             if "personal" in note.visibility.split(","):
+                continue
+            if note.application_id in only_notes and note.id not in only_notes[note.application_id]:
                 continue
             notes_by_app.setdefault(note.application_id, []).append(_note_to_out(note))
         subs = (
@@ -179,6 +201,9 @@ def _history(db: Session, roles: dict[str, list[str]], current_user: User, tenan
         applicant = " ".join(p for p in (app.applicant_first_name, app.applicant_last_name) if p)
         loans.append({
             "id": app.id,
+            # Not a party to this loan: only notes shared with it come across,
+            # and the loan's lender submissions stay out.
+            "shared_only": app.id in only_notes,
             "ref": "APP-" + app.id.replace("-", "")[-6:].upper(),
             "loan_type": app.loan_type.value,
             "sub_type_label": _sub_type_label(app),
@@ -193,7 +218,7 @@ def _history(db: Session, roles: dict[str, list[str]], current_user: User, tenan
             "brokers": brokers.get(app.id, []),
             "roles": roles.get(app.id, []),
             "notes": notes_by_app.get(app.id, []),
-            "submissions": subs_by_app.get(app.id, []),
+            "submissions": [] if app.id in only_notes else subs_by_app.get(app.id, []),
         })
 
     reasons = (
@@ -205,7 +230,6 @@ def _history(db: Session, roles: dict[str, list[str]], current_user: User, tenan
     return {
         "generated_at": datetime.now(timezone.utc),
         "generated_by": current_user.full_name,
-        "hidden_count": len(apps) - len(visible),
         "loans": loans,
         "decline_reasons": [{"id": r.id, "label": r.label, "is_active": r.is_active} for r in reasons],
     }
@@ -221,7 +245,11 @@ def contact_notes_history(
     contact = db.query(Contact).filter(Contact.id == contact_id, Contact.tenant_id == tenant_id).first()
     if not contact:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Contact not found")
-    history = _history(db, _contact_loan_roles(db, contact_id, tenant_id), current_user, tenant_id)
+    roles, only = _with_shared(
+        _contact_loan_roles(db, contact_id, tenant_id),
+        _shared_notes(db, ApplicationNoteShare.contact_id, contact_id, tenant_id),
+    )
+    history = _history(db, roles, current_user, tenant_id, only)
     name = " ".join(p for p in (contact.first_name, contact.last_name) if p)
     return {"subject": {"type": "contact", "id": contact.id, "name": name}, **history}
 
@@ -239,7 +267,8 @@ def organization_notes_history(
     roles: dict[str, list[str]] = {}
     for app_id, label in _organization_loan_roles(db, {org_id}, tenant_id).get(org_id, []):
         _add(roles, app_id, label)
-    history = _history(db, roles, current_user, tenant_id)
+    roles, only = _with_shared(roles, _shared_notes(db, ApplicationNoteShare.organization_id, org_id, tenant_id))
+    history = _history(db, roles, current_user, tenant_id, only)
     return {"subject": {"type": "organization", "id": org.id, "name": org.name}, **history}
 
 
@@ -266,3 +295,51 @@ def log_notes_history_export(
         tenant_id=tenant_id,
     )
     db.commit()
+
+
+@router.get("/{subject_type}/{subject_id}/shared-notes")
+def shared_notes(
+    subject_type: Literal["contact", "organization"],
+    subject_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role("admin", "broker")),
+    tenant_id: str = Depends(get_tenant_id),
+):
+    """Loan notes the team has shared onto this contact or entity, newest first,
+    from any loan in the tenant — personal notes never come across."""
+    model = Contact if subject_type == "contact" else Organization
+    if not db.query(model.id).filter(model.id == subject_id, model.tenant_id == tenant_id).first():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    column = ApplicationNoteShare.contact_id if subject_type == "contact" else ApplicationNoteShare.organization_id
+    rows = (
+        db.query(ApplicationNoteShare, ApplicationNote, LoanApplication)
+        .join(ApplicationNote, ApplicationNote.id == ApplicationNoteShare.note_id)
+        .join(LoanApplication, LoanApplication.id == ApplicationNote.application_id)
+        .filter(
+            column == subject_id,
+            ApplicationNoteShare.tenant_id == tenant_id,
+            LoanApplication.tenant_id == tenant_id,
+            LoanApplication.deleted_at.is_(None),
+        )
+        .all()
+    )
+    out = []
+    for share, note, app in rows:
+        if "personal" in note.visibility.split(","):
+            continue
+        applicant = " ".join(p for p in (app.applicant_first_name, app.applicant_last_name) if p)
+        out.append({
+            **_note_to_out(note),
+            "relationship": share.relationship_label,
+            "shared_at": share.shared_at,
+            "shared_by_name": share.shared_by.full_name if share.shared_by else None,
+            "loan": {
+                "id": app.id,
+                "ref": "APP-" + app.id.replace("-", "")[-6:].upper(),
+                "loan_type": app.loan_type.value,
+                "status": app.status.value,
+                "name": app.business_name or applicant or None,
+            },
+        })
+    out.sort(key=lambda n: n["created_at"], reverse=True)
+    return {"notes": out}

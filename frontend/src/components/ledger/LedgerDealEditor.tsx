@@ -3,7 +3,7 @@ import { Check, Plus, UserPlus, X } from 'lucide-react';
 import api from '../../api/client';
 import { useToast } from '../Toast';
 import { useConfirm } from '../../hooks/useConfirm';
-import { Button, SearchSelect } from '../ui';
+import { Button, DatePicker, SearchSelect } from '../ui';
 import { getErrorMessage, formatDate } from '../../lib/utils';
 import { CATEGORY_STYLE, extraPaymentStatusText, formatLedgerMoney, PAYMENT_METHODS, SHARE_BASE_LABEL, SHARE_STATUS_LABEL } from '../../lib/ledger';
 import type { LedgerBroker, LedgerCategory, LedgerDealRow, LedgerExtraPayment, LedgerPayee, LedgerShare, LedgerShareBase, LedgerShareStatus } from '../../types';
@@ -348,7 +348,7 @@ export default function LedgerDealEditor({ deal, payees, brokers, onClose, onSav
           <div className="grid gap-3 sm:grid-cols-3">
             <label className="block">
               <span className={labelCls}>Settled on</span>
-              <input type="date" className={inputCls} value={settledOn} onChange={(e) => setSettledOn(e.target.value)} />
+              <DatePicker className={inputCls} value={settledOn} onChange={(v) => setSettledOn(v)} />
             </label>
             <label className="block">
               <span className={labelCls}>Customer</span>
@@ -577,12 +577,12 @@ export default function LedgerDealEditor({ deal, payees, brokers, onClose, onSav
                         {s.status === 'paid' ? (
                           <label className="block">
                             <span className={labelCls}>Paid on</span>
-                            <input type="date" className={inputCls} value={s.paidOn} onChange={(e) => updateShare(s.uid, { paidOn: e.target.value })} />
+                            <DatePicker className={inputCls} value={s.paidOn} onChange={(v) => updateShare(s.uid, { paidOn: v })} />
                           </label>
                         ) : (
                           <label className="block">
                             <span className={labelCls}>Scheduled for</span>
-                            <input type="date" className={inputCls} value={s.scheduledOn} onChange={(e) => updateShare(s.uid, { scheduledOn: e.target.value })} />
+                            <DatePicker className={inputCls} value={s.scheduledOn} onChange={(v) => updateShare(s.uid, { scheduledOn: v })} />
                           </label>
                         )}
                         <label className="block">

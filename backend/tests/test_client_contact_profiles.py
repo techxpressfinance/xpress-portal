@@ -12,6 +12,7 @@ import app.models  # noqa: F401
 from app.models.contact import Contact, ContactOrganization, Organization
 from app.models.loan_application import LoanApplication, LoanType, ApplicationStatus
 from app.models.loan_applicant import LoanApplicant
+from app.models.lending_guarantor import LendingGuarantor
 from app.models.lending_history_entry import LendingHistoryEntry
 from app.models.settled_deal_snapshot import SettledDealSnapshot
 from app.models.tenant import Tenant
@@ -198,8 +199,9 @@ def test_merge_moves_accounts_and_blocks_two_live_logins(db):
 def test_manual_guarantees_and_deleted_accounts_preserve_history(db):
     user = client(db)
     borrower = contact(db, first='Borrower', email='borrower@example.test')
-    db.add(LendingHistoryEntry(tenant_id='tenant', contact_id=borrower.id, guaranteed_by_contact_id=user.contact_id,
-                              lender_name='Test lender', amount=10000))
+    entry = LendingHistoryEntry(tenant_id='tenant', contact_id=borrower.id, lender_name='Test lender', amount=10000)
+    entry.guarantor_links.append(LendingGuarantor(tenant_id='tenant', contact_id=user.contact_id))
+    db.add(entry)
     db.commit()
     saved_id = user.contact_id
     user.deleted_at = datetime.now(timezone.utc)

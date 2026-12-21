@@ -69,7 +69,7 @@ export default function ContactLendingHistory({ contact, onAdd, onNotes, onEditL
               {row.loan.repayment_amount != null && <p>Repayment: {money(row.loan.repayment_amount)} {row.loan.repayment_frequency || ''}</p>}
               {row.loan.balloon != null && <p>Balloon: {money(row.loan.balloon)}</p>}
               {row.loan.other_broker_name && <p>Broker: {row.loan.other_broker_name}</p>}
-              {row.loan.guaranteed_by_name && <p>Guaranteed by: {row.loan.guaranteed_by_name}</p>}
+              {row.loan.guarantors.length > 0 && <p>Guaranteed by: {row.loan.guarantors.map(g => g.name).join(', ')}</p>}
               {row.loan.notes && <p className="whitespace-pre-wrap max-w-xs">{row.loan.notes}</p>}
             </div>}
             {row.application?.business_name && <p className="text-xs text-muted-foreground mt-1">{row.application.business_name}</p>}
@@ -83,7 +83,7 @@ export default function ContactLendingHistory({ contact, onAdd, onNotes, onEditL
             {row.loan.contact_id === contact.id
               ? <ContractStatusSelect value={row.status as ContractStatus} onChange={next => onChangeLoanStatus(row.loan!, next)} />
               : <span className={row.status === 'running' ? '' : 'text-muted-foreground'}>{LOAN_STATUS_LABELS[row.status as ContractStatus]}</span>}
-            {row.loan.closed_at && <p className="text-xs text-muted-foreground mt-1">Closed {formatDate(row.loan.closed_at)}</p>}
+            {row.loan.closure_status && <p className="text-xs text-muted-foreground mt-1">{LOAN_STATUS_LABELS[row.loan.closure_status as ContractStatus] ?? 'Closed'} {row.loan.closed_at ? formatDate(row.loan.closed_at) : <span className="font-semibold text-[var(--led-warning)]">— date not set</span>}</p>}
             {row.loan.closure_notes && <p className="text-xs text-muted-foreground mt-1 whitespace-pre-wrap max-w-[200px]">{row.loan.closure_notes}</p>}
           </> : <Badge value={row.status} />}</td>
           <td className="py-4 pr-4 whitespace-nowrap">{row.date ? formatDate(row.date) : 'Not recorded'}<p className="text-xs text-muted-foreground">{row.loan ? 'Started' : row.application?.settled_at ? 'Settled' : row.source === 'settlement' ? 'Snapshot saved' : 'Created'}</p></td>

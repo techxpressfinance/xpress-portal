@@ -9,6 +9,7 @@ from app.services.vin import clean_text, normalise_serial_lines, normalise_vin_l
 
 
 RepaymentFrequencyLiteral = Literal["weekly", "fortnightly", "monthly"]
+ContractStatusLiteral = Literal["running", "paid_off", "sold", "refinanced"]
 
 
 class LendingHistoryEntryCreate(BaseModel):
@@ -20,8 +21,13 @@ class LendingHistoryEntryCreate(BaseModel):
     repayment_frequency: Optional[RepaymentFrequencyLiteral] = None
     start_date: Optional[date] = None
     identifier: Optional[str] = Field(default=None, max_length=200)
-    guaranteed_by_contact_id: Optional[str] = None
+    # The people guaranteeing the loan; on update, the full new list (omitted =
+    # unchanged, [] = none).
+    guarantor_contact_ids: Optional[list[str]] = Field(default=None, max_length=20)
     notes: Optional[str] = None
+    # Already paid off / sold / refinanced, and the day it ended (required then).
+    contract_status: Optional[ContractStatusLiteral] = None
+    ended_on: Optional[date] = None
 
 
 class LendingHistoryEntryUpdate(BaseModel):
@@ -33,8 +39,19 @@ class LendingHistoryEntryUpdate(BaseModel):
     repayment_frequency: Optional[RepaymentFrequencyLiteral] = None
     start_date: Optional[date] = None
     identifier: Optional[str] = Field(default=None, max_length=200)
-    guaranteed_by_contact_id: Optional[str] = None
+    # The people guaranteeing the loan; on update, the full new list (omitted =
+    # unchanged, [] = none).
+    guarantor_contact_ids: Optional[list[str]] = Field(default=None, max_length=20)
     notes: Optional[str] = None
+    # Running / paid off / sold / refinanced; omitted = unchanged. ``ended_on``
+    # alone moves the end date of a loan that is already closed.
+    contract_status: Optional[ContractStatusLiteral] = None
+    ended_on: Optional[date] = None
+
+
+class GuarantorRef(BaseModel):
+    id: str
+    name: str
 
 
 class LendingHistoryEntryOut(BaseModel):
@@ -48,8 +65,7 @@ class LendingHistoryEntryOut(BaseModel):
     repayment_frequency: Optional[RepaymentFrequencyLiteral]
     start_date: Optional[date]
     identifier: Optional[str]
-    guaranteed_by_contact_id: Optional[str]
-    guaranteed_by_name: Optional[str] = None
+    guarantors: list[GuarantorRef] = []
     notes: Optional[str]
     # None = running; otherwise how the contract ended (see ContractClosure).
     closure_status: Optional[str] = None
@@ -69,6 +85,8 @@ class ContractClosure(BaseModel):
 
     status: ClosureStatusLiteral
     notes: Optional[str] = Field(default=None, max_length=2000)
+    # The day the contract ended — required; the desk picks it.
+    ended_on: Optional[date] = None
 
 
 class PreviousContractClosure(ContractClosure):
@@ -103,13 +121,18 @@ class CommitmentLineUpdate(BaseModel):
     notes: Optional[str] = None
     # Internal only — never printed on the schedule.
     other_broker_name: Optional[str] = Field(default=None, max_length=200)
+    # Who guarantees the loan: the full new list (omitted = unchanged).
+    guarantor_contact_ids: Optional[list[str]] = Field(default=None, max_length=20)
     # Answers to the duplicate VIN/PPSR warning (see services/contract_registry.py):
     # close the earlier contract(s), or keep them active alongside this one.
     close_previous: Optional[list[PreviousContractClosure]] = Field(default=None, max_length=50)
     keep_duplicates: bool = False
     # Where the contract stands: running (on the schedule) or closed as paid
     # off / sold / refinanced (off the totals and exports). Omitted = unchanged.
-    contract_status: Optional[Literal["running", "paid_off", "sold", "refinanced"]] = None
+    contract_status: Optional[ContractStatusLiteral] = None
+    # The day a closed contract ended (paid off / sold / refinanced); required
+    # when closing a running one. Given alone, it moves a closed contract's date.
+    ended_on: Optional[date] = None
 
     @field_validator("vin")
     @classmethod

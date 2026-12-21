@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import api from '../../api/client';
 import { useToast } from '../Toast';
-import { Button, Input, Select } from '../ui';
+import { Button, Input, MonthPicker, Select } from '../ui';
 import { AU_STATES } from '../../lib/constants';
 import { getErrorMessage } from '../../lib/utils';
 import {
@@ -381,11 +381,11 @@ function HistoryModal({ kind, base, profile, initial, onClose, onSaved }: {
                   <div className="sm:col-span-6"><Input label="Contact's phone" type="tel" value={d.employer_phone} onChange={(e) => set(d.key, { employer_phone: e.target.value })} /></div>
                 </>
               )}
-              <div className="sm:col-span-6"><Input label="From" type="month" max={now} value={d.from_month} onChange={(e) => set(d.key, { from_month: e.target.value })} /></div>
+              <div className="sm:col-span-6"><MonthPicker label="From" max={now} value={d.from_month} onChange={(v) => set(d.key, { from_month: v })} /></div>
               <div className="sm:col-span-6">
                 {d.current
                   ? <Input label="To" value="Now" disabled />
-                  : <Input label="To" type="month" max={now} value={d.to_month} onChange={(e) => set(d.key, { to_month: e.target.value })} />}
+                  : <MonthPicker label="To" max={now} value={d.to_month} onChange={(v) => set(d.key, { to_month: v })} />}
               </div>
             </div>
             {attempted && problems[i] && <p className="mt-2 text-[12px] font-medium text-[var(--led-warning)]">{problems[i]}</p>}

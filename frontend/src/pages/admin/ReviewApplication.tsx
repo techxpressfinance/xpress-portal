@@ -27,6 +27,7 @@ import { VinMatchList, type VinMatch } from '../../components/VinMatchWarning';
 import ApplicationStagePill from '../../components/ApplicationStagePill';
 import ApplicationSummaryBar from '../../components/ApplicationSummaryBar';
 import ApplicationParties from '../../components/application/ApplicationParties';
+import ApplicationStructure from '../../components/orgchart/ApplicationStructure';
 import TaxInvoicePanel from '../../components/TaxInvoicePanel';
 import DirectDebitPanel from '../../components/DirectDebitPanel';
 import SettlementDeclarationsPanel from '../../components/SettlementDeclarationsPanel';
@@ -40,7 +41,7 @@ import StickyNote from '../../components/notes/StickyNote';
 import ChatThread from '../../components/notes/ChatThread';
 import DeclineReasonsModal from '../../components/notes/DeclineReasonsModal';
 import NotesHistoryModal from '../../components/notes/NotesHistoryModal';
-import { NOTE_TABS, notesForCategory } from '../../lib/notesHistory';
+import { NOTE_TABS, isOpenQuestion, notesForCategory } from '../../lib/notesHistory';
 import { getErrorMessage, formatDate, formatDateTime, getInitials } from '../../lib/utils';
 import { APPLICATION_SECTIONS, parseSectionKeys, DOC_TYPE_LABELS, LOAN_CATEGORIES, LOAN_TYPE_LABELS, OCR_STATUS_BADGE, QUOTE_SHEET_STATUS_BADGE, RECOMMENDED_DOC_TYPES, STATUS_LABEL, VALID_TRANSITIONS, applicationLoanCategory, clearsApproval, categoryForSubType, findLoanSubType, loanTypeOptions } from '../../lib/constants';
 import { applicantHasSigned } from '../../lib/applicantSigned';
@@ -133,7 +134,7 @@ function StatusMoveActions({ current, transitions, onMove }: {
   );
 }
 
-type MsgTab = 'referrer_messages' | 'client_messages' | 'alerts' | 'general' | 'compliance' | 'learning' | 'decline';
+type MsgTab = 'referrer_messages' | 'client_messages' | 'alerts' | 'general' | 'compliance' | 'lender_qa' | 'learning' | 'decline';
 
 // Conversations and the loan's internal feeds are separate top-level tabs;
 // each group is the side rail of its tab.
@@ -155,6 +156,7 @@ const MSG_TAB_GROUPS: { page: 'messages' | 'notes'; label: string; tabs: { key: 
 
 const TAB_LABEL = {
   overview: 'Overview',
+  structure: 'Structure',
   documents: 'Docs & Analysis',
   submissions: 'Submissions',
   quotes: 'Quotes',
@@ -227,7 +229,7 @@ export default function ReviewApplication() {
   const [brokerGroups, setBrokerGroups] = useState<BrokerGroup[]>([]);
   const [removeBrokerTarget, setRemoveBrokerTarget] = useState<{ id: string; full_name: string } | null>(null);
   const [removingBroker, setRemovingBroker] = useState(false);
-  const [activeTab, setActiveTab] = useTabParam('overview', ['overview', 'documents', 'submissions', 'quotes', 'invoices', 'messages', 'notes', 'activity'] as const);
+  const [activeTab, setActiveTab] = useTabParam('overview', ['overview', 'structure', 'documents', 'submissions', 'quotes', 'invoices', 'messages', 'notes', 'activity'] as const);
   const [activityLogs, setActivityLogs] = useState<ActivityLog[]>([]);
   const [activityLoading, setActivityLoading] = useState(false);
   // Set when the broker got to the tax invoice tab by asking for the document
@@ -682,6 +684,11 @@ export default function ReviewApplication() {
     } else if (key === 'alerts') {
       count = alerts.length;
       tone = 'danger';
+    } else if (key === 'lender_qa') {
+      // Questions still waiting on our answer stand out; otherwise a quiet total.
+      const open = appNotes.filter(isOpenQuestion).length;
+      count = open || notesForCategory(appNotes, key).length;
+      if (open) tone = 'unread';
     } else {
       count = notesForCategory(appNotes, key).length;
       if (key === 'decline') tone = 'danger';
@@ -1717,7 +1724,7 @@ export default function ReviewApplication() {
           fit on one line rather than scrolling inside the two-thirds column.
           They still only switch the left column; the sidebar is constant. */}
       <div className="flex items-center gap-1 overflow-x-auto overflow-y-hidden border-b border-border/60 mb-6 scrollbar-none">
-        {(['overview', 'documents', 'submissions', 'quotes', 'invoices', 'messages', 'notes', 'activity'] as const).map((tab) => {
+        {(['overview', 'structure', 'documents', 'submissions', 'quotes', 'invoices', 'messages', 'notes', 'activity'] as const).map((tab) => {
           const active = activeTab === tab;
           const badge = tabBadges[tab];
           return (
@@ -3602,8 +3609,8 @@ export default function ReviewApplication() {
                           />
                         )
                       )}
-                      {/* Note feeds — Deal Notes, Compliance, My Learnings, Decline Notes */}
-                      {id && (msgTab === 'general' || msgTab === 'compliance' || msgTab === 'learning' || msgTab === 'decline') && (
+                      {/* Note feeds — Deal Notes, Compliance, Lender Q&A, My Learnings, Decline Notes */}
+                      {id && (msgTab === 'general' || msgTab === 'compliance' || msgTab === 'lender_qa' || msgTab === 'learning' || msgTab === 'decline') && (
                         <NoteFeed
                           key={msgTab}
                           applicationId={id}
@@ -4100,6 +4107,9 @@ export default function ReviewApplication() {
                 <TaxInvoicePanel applicationId={id} autoOpen={openTaxInvoice} onAutoOpened={() => setTaxInvoiceScroll((n) => n + 1)} />
               </div>
             )}
+
+            {/* Org chart: borrower, its people / trust structure, guarantors. */}
+            {activeTab === 'structure' && id && <ApplicationStructure applicationId={id} />}
 
             {activeTab === 'activity' && (
               <Card padding="none">
