@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  ChatBubbleLeftRightIcon,
   ClipboardDocumentCheckIcon,
   DocumentTextIcon,
   LightBulbIcon,
@@ -7,6 +8,7 @@ import {
   NoSymbolIcon,
   PencilSquareIcon,
   PlusIcon,
+  ShareIcon,
   TrashIcon,
   UserGroupIcon,
   UserIcon,
@@ -15,8 +17,9 @@ import api from '../../api/client';
 import { useToast } from '../Toast';
 import { Button } from '../ui';
 import { formatDateTime, getErrorMessage } from '../../lib/utils';
-import { notesForCategory, type FeedCategory } from '../../lib/notesHistory';
+import { isOpenQuestion, notesForCategory, type FeedCategory } from '../../lib/notesHistory';
 import type { ApplicationNote, DeclineReason, LenderSubmission, User } from '../../types';
+import ShareNoteDialog from './ShareNoteDialog';
 
 const COPY: Record<FeedCategory, { empty: string; placeholder: string; added: string; Icon: typeof DocumentTextIcon }> = {
   general: {
@@ -30,6 +33,12 @@ const COPY: Record<FeedCategory, { empty: string; placeholder: string; added: st
     placeholder: 'e.g. Needs & objectives confirmed, credit guide sent, preliminary assessment done...',
     added: 'Compliance note added',
     Icon: ClipboardDocumentCheckIcon,
+  },
+  lender_qa: {
+    empty: 'No lender questions yet',
+    placeholder: "The lender's question, e.g. Why did revenue dip in March?",
+    added: 'Lender question added',
+    Icon: ChatBubbleLeftRightIcon,
   },
   learning: {
     empty: 'No learnings recorded yet',
@@ -46,6 +55,93 @@ const COPY: Record<FeedCategory, { empty: string; placeholder: string; added: st
 };
 
 const SELECT = 'h-8 rounded-lg bg-background border border-border px-2 text-[12px] text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30';
+const TEXTAREA = 'w-full rounded-lg bg-background border border-border px-3 py-2 text-[14px] text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30 resize-none';
+
+function LenderSelect({ submissions, value, onChange }: {
+  submissions: LenderSubmission[];
+  value: string;
+  onChange: (id: string) => void;
+}) {
+  return (
+    <select value={value} onChange={(e) => onChange(e.target.value)} className={SELECT} aria-label="Lender">
+      <option value="">Which lender asked?</option>
+      {submissions.map((s) => (
+        <option key={s.id} value={s.id}>{s.lender_name || 'Lender'}</option>
+      ))}
+    </select>
+  );
+}
+
+/** A lender's question and our answer, answerable in place by anyone on the team. */
+function QaBody({ note, applicationId, onUpdated }: {
+  note: ApplicationNote;
+  applicationId: string;
+  onUpdated: (note: ApplicationNote) => void;
+}) {
+  const { toast } = useToast();
+  const [answering, setAnswering] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [saving, setSaving] = useState(false);
+  const open = isOpenQuestion(note);
+
+  const save = async (answer: string) => {
+    setSaving(true);
+    try {
+      const { data } = await api.patch<ApplicationNote>(`/applications/${applicationId}/notes/${note.id}`, { answer });
+      onUpdated(data);
+      setAnswering(false);
+      toast(answer.trim() ? 'Answer saved' : 'Question reopened', 'success');
+    } catch (err) {
+      toast(getErrorMessage(err, 'Could not save the answer'), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <>
+      <div className="mb-2 flex flex-wrap gap-1.5">
+        <span className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${open ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400' : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'}`}>
+          {open ? 'Awaiting our answer' : 'Answered'}
+        </span>
+        {note.lender_name && (
+          <span className="rounded-md bg-secondary px-2 py-0.5 text-[11px] font-semibold text-muted-foreground">{note.lender_name}</span>
+        )}
+      </div>
+      <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Question</p>
+      <p className="whitespace-pre-wrap">{note.content}</p>
+      <div className="mt-2.5 pt-2.5 border-t border-border/30">
+        <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Our answer</p>
+        {answering ? (
+          <div className="space-y-2 mt-1">
+            <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={3} autoFocus className={TEXTAREA} placeholder="What we told the lender…" />
+            <div className="flex items-center justify-end gap-2">
+              {!open && (
+                <Button size="sm" variant="ghost" className="mr-auto" onClick={() => save('')} disabled={saving}>Clear answer</Button>
+              )}
+              <Button size="sm" variant="ghost" onClick={() => setAnswering(false)} disabled={saving}>Cancel</Button>
+              <Button size="sm" onClick={() => save(draft)} loading={saving} disabled={!draft.trim()}>Save answer</Button>
+            </div>
+          </div>
+        ) : open ? (
+          <button type="button" onClick={() => { setDraft(''); setAnswering(true); }} className="mt-1 text-[13px] font-medium text-primary hover:underline">
+            Add answer
+          </button>
+        ) : (
+          <>
+            <p className="whitespace-pre-wrap">{note.answer}</p>
+            <div className="flex items-center gap-2 mt-1 text-[11px] text-muted-foreground">
+              {note.answered_at && <span>Answered{note.answered_by_name ? ` by ${note.answered_by_name}` : ''} {formatDateTime(note.answered_at)}</span>}
+              <button type="button" onClick={() => { setDraft(note.answer ?? ''); setAnswering(true); }} className="font-medium text-primary hover:underline">
+                Edit answer
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </>
+  );
+}
 
 function DeclineFields({
   submissions,
@@ -90,8 +186,8 @@ function DeclineFields({
 }
 
 /**
- * A loan's notes of one kind — Deal Notes, Compliance, My Learnings or Decline
- * Notes — with the add/edit/delete controls. The parent owns the note list (one
+ * A loan's notes of one kind — Deal Notes, Compliance, Lender Q&A, My
+ * Learnings or Decline Notes — with the add/edit/delete/share controls. The parent owns the note list (one
  * GET serves every tab) and is told about each change.
  */
 export default function NoteFeed({
@@ -125,6 +221,10 @@ export default function NoteFeed({
   const copy = COPY[category];
   const shown = notesForCategory(notes, category);
   const isDecline = category === 'decline';
+  const isQa = category === 'lender_qa';
+  const isStaff = currentUser?.role === 'admin' || currentUser?.role === 'broker';
+  const [sharing, setSharing] = useState<ApplicationNote | null>(null);
+  const [answer, setAnswer] = useState('');
 
   const [content, setContent] = useState('');
   const [visibility, setVisibility] = useState<'broker' | 'personal'>('broker');
@@ -149,11 +249,13 @@ export default function NoteFeed({
       const { data } = await api.post<ApplicationNote>(`/applications/${applicationId}/notes`, {
         content: content.trim(),
         category,
-        visibility: [category === 'general' ? visibility : 'broker'],
+        visibility: [category === 'general' || category === 'learning' ? visibility : 'broker'],
         ...(isDecline ? { lender_submission_id: submissionId || null, decline_reason_id: reasonId || null } : {}),
+        ...(isQa ? { lender_submission_id: submissionId || null, answer: answer.trim() || null } : {}),
       });
       onCreated(data);
       setContent('');
+      setAnswer('');
       setSubmissionId('');
       setReasonId('');
       toast(copy.added, 'success');
@@ -178,6 +280,7 @@ export default function NoteFeed({
       const { data } = await api.patch<ApplicationNote>(`/applications/${applicationId}/notes/${editingId}`, {
         content: editContent.trim(),
         ...(isDecline ? { lender_submission_id: editSubmissionId || null, decline_reason_id: editReasonId || null } : {}),
+        ...(isQa ? { lender_submission_id: editSubmissionId || null } : {}),
       });
       onUpdated(data);
       setEditingId(null);
@@ -222,6 +325,15 @@ export default function NoteFeed({
                     )}
                   </div>
                   <div className="flex items-center gap-2">
+                    {isStaff && !isPersonal && (
+                      <button
+                        onClick={() => setSharing(note)}
+                        className="opacity-0 group-hover/note:opacity-100 focus:opacity-100 transition-opacity duration-200 p-1 rounded-md hover:bg-primary/10 text-muted-foreground hover:text-primary"
+                        title="Share with related people and entities"
+                      >
+                        <ShareIcon className="h-3.5 w-3.5" strokeWidth={2} />
+                      </button>
+                    )}
                     {(currentUser?.role === 'admin' || note.author_id === currentUser?.id) && (
                       <button
                         onClick={() => startEdit(note)}
@@ -254,18 +366,21 @@ export default function NoteFeed({
                           onReason={setEditReasonId}
                         />
                       )}
+                      {isQa && <LenderSelect submissions={submissions} value={editSubmissionId} onChange={setEditSubmissionId} />}
                       <textarea
                         value={editContent}
                         onChange={(e) => setEditContent(e.target.value)}
                         rows={3}
                         autoFocus
-                        className="w-full rounded-lg bg-background border border-border px-3 py-2 text-[14px] text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30 resize-none"
+                        className={TEXTAREA}
                       />
                       <div className="flex items-center justify-end gap-2">
                         <Button size="sm" variant="ghost" onClick={() => setEditingId(null)} disabled={savingEdit}>Cancel</Button>
                         <Button size="sm" onClick={saveEdit} loading={savingEdit} disabled={!editContent.trim()}>Save</Button>
                       </div>
                     </div>
+                  ) : isQa ? (
+                    <QaBody note={note} applicationId={applicationId} onUpdated={onUpdated} />
                   ) : (
                     <>
                       {isDecline && (note.decline_reason || note.lender_name) && (
@@ -280,6 +395,20 @@ export default function NoteFeed({
                       )}
                       <p className="whitespace-pre-wrap">{note.content}</p>
                     </>
+                  )}
+                  {(note.shared_with?.length ?? 0) > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 mt-2.5">
+                      <span className="text-[11px] font-medium text-muted-foreground">Shared with</span>
+                      {note.shared_with!.map((s) => (
+                        <span
+                          key={`${s.type}:${s.id}`}
+                          className="rounded-md bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary"
+                          title={[s.relationship, s.shared_by_name && `shared by ${s.shared_by_name}`].filter(Boolean).join(' · ')}
+                        >
+                          {s.name}
+                        </span>
+                      ))}
+                    </div>
                   )}
                   <div className="flex items-center gap-1.5 mt-2.5 pt-2.5 border-t border-border/30">
                     <LockClosedIcon className="h-3.5 w-3.5 opacity-60 shrink-0" strokeWidth={2} />
@@ -310,6 +439,11 @@ export default function NoteFeed({
             />
           </div>
         )}
+        {isQa && (
+          <div className="px-3 pt-2">
+            <LenderSelect submissions={submissions} value={submissionId} onChange={setSubmissionId} />
+          </div>
+        )}
         <textarea
           value={content}
           onChange={(e) => setContent(e.target.value)}
@@ -317,8 +451,17 @@ export default function NoteFeed({
           className="w-full bg-transparent px-4 py-3 text-[14px] text-foreground focus:outline-none placeholder-muted-foreground resize-none min-h-[60px]"
           placeholder={copy.placeholder}
         />
+        {isQa && (
+          <textarea
+            value={answer}
+            onChange={(e) => setAnswer(e.target.value)}
+            rows={1}
+            className="w-full bg-transparent px-4 pb-3 text-[14px] text-foreground focus:outline-none placeholder-muted-foreground resize-none border-t border-border/30 pt-3"
+            placeholder="Our answer (optional — add it later if you don't have it yet)"
+          />
+        )}
         <div className="flex items-center justify-between px-3 pb-3 pt-1 border-t border-border/30 mt-1">
-          {category === 'general' ? (
+          {category === 'general' || category === 'learning' ? (
             <button
               type="button"
               onClick={() => setVisibility((v) => (v === 'broker' ? 'personal' : 'broker'))}
@@ -345,10 +488,18 @@ export default function NoteFeed({
           )}
           <Button size="sm" className="rounded-xl px-4 h-9" loading={sending} disabled={!content.trim()} onClick={add}>
             <PlusIcon className="h-4 w-4 mr-1.5" strokeWidth={2} />
-            Add Note
+            {isQa ? 'Add question' : 'Add Note'}
           </Button>
         </div>
       </div>
+      {sharing && (
+        <ShareNoteDialog
+          applicationId={applicationId}
+          note={sharing}
+          onSaved={onUpdated}
+          onClose={() => setSharing(null)}
+        />
+      )}
     </div>
   );
 }

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel
 
@@ -12,6 +12,8 @@ class ApplicationNoteCreate(BaseModel):
     category: str = "general"
     lender_submission_id: Optional[str] = None
     decline_reason_id: Optional[str] = None
+    # Lender Q&A only: the answer, when it is known as the question is logged.
+    answer: Optional[str] = None
 
 
 class ApplicationNoteUpdate(BaseModel):
@@ -19,6 +21,35 @@ class ApplicationNoteUpdate(BaseModel):
     visibility: Optional[list[str]] = None
     lender_submission_id: Optional[str] = None
     decline_reason_id: Optional[str] = None
+    # Lender Q&A only. An empty string clears the answer (the question is open again).
+    answer: Optional[str] = None
+
+
+class NoteShareOut(BaseModel):
+    type: Literal["contact", "organization"]
+    id: str
+    name: str
+    relationship: Optional[str] = None
+    shared_by_name: Optional[str] = None
+    shared_at: Optional[datetime] = None
+
+
+class NoteShareTarget(BaseModel):
+    type: Literal["contact", "organization"]
+    id: str
+
+
+class NoteSharesUpdate(BaseModel):
+    # The full list the note should be shared with; anything left out is unshared.
+    targets: list[NoteShareTarget]
+
+
+class ShareTargetOut(BaseModel):
+    type: Literal["contact", "organization"]
+    id: str
+    name: str
+    group: Literal["borrower", "trust", "guarantors", "individuals"]
+    relationship: str
 
 
 class ApplicationNoteOut(BaseModel):
@@ -34,6 +65,10 @@ class ApplicationNoteOut(BaseModel):
     lender_name: Optional[str] = None
     decline_reason_id: Optional[str] = None
     decline_reason: Optional[str] = None
+    answer: Optional[str] = None
+    answered_at: Optional[datetime] = None
+    answered_by_name: Optional[str] = None
+    shared_with: list[NoteShareOut] = []
     created_at: datetime
     updated_at: Optional[datetime] = None
     updated_by_name: Optional[str] = None

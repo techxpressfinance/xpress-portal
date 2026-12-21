@@ -232,11 +232,6 @@ export default function NotesHistoryModal({
                     })}
                   </div>
                 )}
-                {history.hidden_count > 0 && (
-                  <p className="mt-2 rounded-lg bg-secondary/50 px-3 py-2 text-[12px] text-muted-foreground">
-                    {history.hidden_count} other loan{history.hidden_count === 1 ? ' is' : 's are'} handled by other brokers and not included.
-                  </p>
-                )}
               </section>
 
               <section>

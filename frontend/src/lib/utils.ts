@@ -48,6 +48,16 @@ export function toDateTimeLocalInput(date: string | Date | null | undefined): st
   return new Date(d.getTime() - off).toISOString().slice(0, 16);
 }
 
+/** The local calendar day (`yyyy-MM-dd`) of a stored (UTC) datetime, for a date field. */
+export function toLocalDateInput(date: string | Date | null | undefined): string {
+  return toDateTimeLocalInput(date).slice(0, 10);
+}
+
+/** Today as `yyyy-MM-dd`, in local time. */
+export function todayIso(): string {
+  return toLocalDateInput(new Date());
+}
+
 /** Convert a local <input type="datetime-local"> value into a UTC ISO string for the API. */
 export function dateTimeLocalToUTC(value: string): string | null {
   if (!value) return null;

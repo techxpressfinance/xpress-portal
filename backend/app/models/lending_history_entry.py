@@ -5,7 +5,8 @@ import uuid
 from datetime import date, datetime, timezone
 from typing import Optional
 
-from sqlalchemy import Date, DateTime, Enum as SAEnum, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, Date, DateTime, Enum as SAEnum, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import false as sa_false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -53,9 +54,6 @@ class LendingHistoryEntry(Base):
     )
     start_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     identifier: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
-    guaranteed_by_contact_id: Mapped[Optional[str]] = mapped_column(
-        String(36), ForeignKey("contacts.id"), nullable=True, index=True
-    )
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     # ── Commitment schedule ───────────────────────────────────────────
@@ -86,6 +84,9 @@ class LendingHistoryEntry(Base):
     # services/contract_registry.py). None = still active.
     closure_status: Mapped[Optional[str]] = mapped_column(String(20), nullable=True, index=True)
     closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # True once the desk has chosen the day it ended. Loans closed before that
+    # was asked for carry the day someone clicked, so they read "date not set".
+    end_date_set: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa_false())
     closure_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     closed_by_user_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
     # The contract that took over this one's VIN/PPSR, when closed for that reason.
@@ -101,4 +102,8 @@ class LendingHistoryEntry(Base):
 
     contact = relationship("Contact", foreign_keys=[contact_id])
     organization = relationship("Organization", foreign_keys=[organization_id])
-    guarantor = relationship("Contact", foreign_keys=[guaranteed_by_contact_id])
+    # The people guaranteeing it (models/lending_guarantor.py), oldest first.
+    guarantor_links = relationship(
+        "LendingGuarantor", back_populates="entry", cascade="all, delete-orphan",
+        order_by="LendingGuarantor.created_at", lazy="selectin",
+    )

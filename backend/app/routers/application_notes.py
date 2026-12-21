@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.middleware.auth import get_current_user, require_role
 from app.models.application_note import NOTE_CATEGORIES, STAFF_ONLY_CATEGORIES, VALID_VISIBILITY, ApplicationNote
+from app.models.application_note_share import ApplicationNoteShare
 from app.models.decline_reason import DeclineReason
 from app.models.lender_submission import LenderSubmission
 from app.models.loan_application import LoanApplication
@@ -18,11 +19,14 @@ from app.schemas.application_note import (
     ApplicationNoteCreate,
     ApplicationNoteOut,
     ApplicationNoteUpdate,
+    NoteSharesUpdate,
     ScratchpadOut,
     ScratchpadUpdate,
+    ShareTargetOut,
 )
 from app.services.access_control import check_application_access
 from app.services.activity_log import log_activity
+from app.services.note_share_targets import record_name, share_targets
 from app.services.tenant_scope import get_tenant_id
 
 router = APIRouter(prefix="/api/applications", tags=["application-notes"])
@@ -30,6 +34,20 @@ router = APIRouter(prefix="/api/applications", tags=["application-notes"])
 # Categories posted as a feed. The scratchpad is one row per loan, written only
 # through the scratchpad endpoints below.
 _FEED_CATEGORIES = tuple(c for c in NOTE_CATEGORIES if c != "scratchpad")
+# Categories whose note may name the lender it is about.
+_LENDER_CATEGORIES = frozenset({"decline", "lender_qa"})
+
+
+def share_out(share: ApplicationNoteShare) -> dict:
+    kind = "contact" if share.contact_id else "organization"
+    return {
+        "type": kind,
+        "id": share.contact_id or share.organization_id,
+        "name": record_name(kind, share.contact if share.contact_id else share.organization) or "Removed record",
+        "relationship": share.relationship_label,
+        "shared_by_name": share.shared_by.full_name if share.shared_by else None,
+        "shared_at": share.shared_at,
+    }
 
 
 def _note_to_out(note: ApplicationNote) -> dict:
@@ -47,6 +65,10 @@ def _note_to_out(note: ApplicationNote) -> dict:
         "lender_name": submission.lender.name if submission and submission.lender else None,
         "decline_reason_id": note.decline_reason_id,
         "decline_reason": note.decline_reason.label if note.decline_reason else None,
+        "answer": note.answer,
+        "answered_at": note.answered_at,
+        "answered_by_name": note.answered_by.full_name if note.answered_by else None,
+        "shared_with": [share_out(sh) for sh in sorted(note.shares, key=lambda sh: sh.shared_at)],
         "created_at": note.created_at,
         "updated_at": note.updated_at,
         "updated_by_name": note.updated_by.full_name if note.updated_by else None,
@@ -60,10 +82,17 @@ def _get_application(db: Session, app_id: str, tenant_id: str) -> LoanApplicatio
     return application
 
 
+# Staff-only categories a staff member may keep to themselves ("Only me").
+PERSONAL_ALLOWED = frozenset({"learning"})
+
+
 def _resolve_visibility(requested: list[str], category: str, current_user: User) -> str:
     # Staff-only categories are shared with the whole team and nobody else,
-    # whatever the request asks for — the notes-history export reads them.
+    # whatever the request asks for — the notes-history export reads them. A
+    # learning may instead be kept personal; personal notes never leave their author.
     if category in STAFF_ONLY_CATEGORIES:
+        if category in PERSONAL_ALLOWED and "personal" in requested and current_user.role != UserRole.referrer:
+            return "personal"
         return "broker"
     if current_user.role == UserRole.referrer:
         visibility_set = {"personal"} if "personal" in requested else {"referrer"}
@@ -153,9 +182,10 @@ def create_note(
     if category in STAFF_ONLY_CATEGORIES and current_user.role == UserRole.referrer:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only staff can add this kind of note")
 
-    lender_submission_id = data.lender_submission_id if category == "decline" else None
+    lender_submission_id = data.lender_submission_id if category in _LENDER_CATEGORIES else None
     decline_reason_id = data.decline_reason_id if category == "decline" else None
     _validate_decline_links(db, app_id, tenant_id, lender_submission_id, decline_reason_id)
+    answer = ((data.answer or "").strip() or None) if category == "lender_qa" else None
 
     note = ApplicationNote(
         application_id=app_id,
@@ -165,6 +195,9 @@ def create_note(
         category=category,
         lender_submission_id=lender_submission_id,
         decline_reason_id=decline_reason_id,
+        answer=answer,
+        answered_at=datetime.now(timezone.utc) if answer else None,
+        answered_by_id=current_user.id if answer else None,
         tenant_id=tenant_id,
     )
     db.add(note)
@@ -194,19 +227,43 @@ def update_note(
     if not note:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found")
 
-    if current_user.role != UserRole.admin and note.author_id != current_user.id:
+    fields = data.model_fields_set
+    # Anyone on the team may answer a lender's question; the rest of a note
+    # stays its author's (or an admin's) to change.
+    answer_only = note.category == "lender_qa" and fields == {"answer"}
+    if note.category == "lender_qa" and current_user.role == UserRole.referrer:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only staff can change this kind of note")
+    if not answer_only and current_user.role != UserRole.admin and note.author_id != current_user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only edit your own notes")
+
+    if note.category == "lender_qa" and "answer" in fields:
+        new_answer = (data.answer or "").strip() or None
+        if new_answer != note.answer:
+            note.answer = new_answer
+            note.answered_at = datetime.now(timezone.utc) if new_answer else None
+            note.answered_by_id = current_user.id if new_answer else None
+            log_activity(
+                db, current_user.id, "lender_qa_answered" if new_answer else "lender_qa_reopened",
+                "application", app_id, {"note_id": note_id}, tenant_id=tenant_id,
+            )
+        if answer_only:
+            db.commit()
+            db.refresh(note)
+            return _note_to_out(note)
 
     if data.content is not None:
         note.content = data.content
 
     if data.visibility is not None:
         note.visibility = _resolve_visibility(data.visibility, note.category, current_user)
+        if "personal" in note.visibility.split(","):
+            note.shares.clear()  # kept to yourself now, so no longer on anyone's record
 
-    if note.category == "decline":
-        fields = data.model_fields_set
+    if note.category in _LENDER_CATEGORIES:
         submission_id = data.lender_submission_id if "lender_submission_id" in fields else note.lender_submission_id
         reason_id = data.decline_reason_id if "decline_reason_id" in fields else note.decline_reason_id
+        if note.category != "decline":
+            reason_id = None
         _validate_decline_links(db, app_id, tenant_id, submission_id, reason_id)
         note.lender_submission_id = submission_id or None
         note.decline_reason_id = reason_id or None
@@ -239,6 +296,77 @@ def delete_note(
     log_activity(db, current_user.id, "note_deleted", "application", app_id, {"note_id": note_id}, tenant_id=tenant_id)
     db.delete(note)
     db.commit()
+
+
+@router.get("/{app_id}/notes/share-targets", response_model=list[ShareTargetOut])
+def list_share_targets(
+    app_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role("admin", "broker")),
+    tenant_id: str = Depends(get_tenant_id),
+):
+    """The contacts and entities related to this loan that a note can be shared with."""
+    application = _get_application(db, app_id, tenant_id)
+    check_application_access(application, current_user, db=db)
+    return [
+        {"type": t.type, "id": t.id, "name": t.name, "group": t.group, "relationship": t.label}
+        for t in share_targets(db, application)
+    ]
+
+
+@router.put("/{app_id}/notes/{note_id}/shares", response_model=ApplicationNoteOut)
+def set_note_shares(
+    app_id: str,
+    note_id: str,
+    data: NoteSharesUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role("admin", "broker")),
+    tenant_id: str = Depends(get_tenant_id),
+):
+    """Share a note with exactly these related records (an empty list unshares it).
+    Each one must be related to the loan; a personal note can't be shared."""
+    application = _get_application(db, app_id, tenant_id)
+    check_application_access(application, current_user, db=db)
+    note = (
+        db.query(ApplicationNote)
+        .filter(ApplicationNote.id == note_id, ApplicationNote.application_id == app_id, ApplicationNote.category != "scratchpad")
+        .first()
+    )
+    if not note:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found")
+    wanted = {(t.type, t.id) for t in data.targets}
+    if wanted and "personal" in note.visibility.split(","):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="A note kept to yourself can't be shared")
+
+    allowed = {t.key: t for t in share_targets(db, application)}
+    current = {("contact", sh.contact_id) if sh.contact_id else ("organization", sh.organization_id): sh for sh in note.shares}
+    # A share already made stays allowed after its record leaves the loan.
+    if wanted - set(allowed) - set(current):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="You can only share a note with people and entities on this loan")
+
+    added = [k for k in wanted if k not in current]
+    removed = [k for k in current if k not in wanted]
+    for key in removed:
+        note.shares.remove(current[key])
+    now = datetime.now(timezone.utc)
+    for kind, record_id in added:
+        note.shares.append(ApplicationNoteShare(
+            tenant_id=tenant_id,
+            contact_id=record_id if kind == "contact" else None,
+            organization_id=record_id if kind == "organization" else None,
+            relationship_label=allowed[(kind, record_id)].label[:120],
+            shared_by_id=current_user.id,
+            shared_at=now,
+        ))
+    if added or removed:
+        log_activity(
+            db, current_user.id, "note_shared", "application", app_id,
+            {"note_id": note_id, "shared_with": [allowed[k].name for k in added], "unshared": len(removed)},
+            tenant_id=tenant_id,
+        )
+    db.commit()
+    db.refresh(note)
+    return _note_to_out(note)
 
 
 def _scratchpad(db: Session, app_id: str) -> Optional[ApplicationNote]:

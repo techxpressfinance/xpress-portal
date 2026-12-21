@@ -39,6 +39,7 @@ from app.models.lending_history_entry import LendingHistoryEntry, RepaymentFrequ
 from app.models.loan_application import APPLICANT_TYPE_COMPANY, ApplicationStatus, LoanApplication
 from app.models.settled_deal_snapshot import SettledDealParty, SettledDealSnapshot
 from app.models.tenant import Tenant
+from app.services.lending_guarantors import guarantor_refs
 from app.services.lender_pricing import latest_for_application
 from app.services.loan_category import application_asset_details
 from app.services import contract_registry as registry
@@ -326,6 +327,8 @@ def _row(entry: LendingHistoryEntry, sr: int) -> dict:
             "serial_numbers": entry.serial_numbers,
             "identifier_notes": entry.identifier_notes,
         },
+        # Who guarantees it — on screen only, never on the printed schedule.
+        "guarantors": guarantor_refs(entry),
         "missing": missing,
         "closure": None,
     }
@@ -381,7 +384,7 @@ def build(db: Session, holder, tenant_id: str) -> dict:
         row["closure"] = {
             "status": e.closure_status,
             "label": registry.CLOSURE_STATUSES.get(e.closure_status, e.closure_status),
-            "closed_at": e.closed_at,
+            "closed_at": registry.end_date(e),  # None = date not set
             "notes": e.closure_notes,
             "superseded_by": registry.describe(successor) if successor else None,
         }
@@ -440,7 +443,7 @@ def parse_columns(value: Optional[str], view: str = DEFAULT_VIEW) -> list[str]:
 def _closure_text(row: dict) -> str:
     c = row.get("closure") or {}
     when = c.get("closed_at")
-    return f"{c.get('label') or 'Closed'}{' ' + when.strftime('%d/%m/%Y') if when else ''}"
+    return f"{c.get('label') or 'Closed'} {when.strftime('%d/%m/%Y') if when else '— date not set'}"
 
 
 def to_xlsx(schedule: dict, columns: list[str], view: str = DEFAULT_VIEW, include_closed: bool = False) -> bytes:

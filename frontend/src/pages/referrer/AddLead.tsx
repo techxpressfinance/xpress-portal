@@ -1649,7 +1649,7 @@ export default function AddLead({ basePath = '/referrer/applications', title = '
                   label="Date of Birth"
                   value={extra.applicant_dob}
                   onChange={(v) => setExtra('applicant_dob', v)}
-                  placeholder="Select date"
+                  
                   className="led-input"
                 />
               </div>
@@ -1730,7 +1730,7 @@ export default function AddLead({ basePath = '/referrer/applications', title = '
                     label="ID Expiry Date"
                     value={extra.id_expiry_date}
                     onChange={(v) => setExtra('id_expiry_date', v)}
-                    placeholder="Select date"
+                    
                     className="led-input"
                   />
                 </div>
@@ -2366,7 +2366,7 @@ export default function AddLead({ basePath = '/referrer/applications', title = '
                   label="Employment Start Date"
                   value={extra.employment_start_date}
                   onChange={(v) => setExtra('employment_start_date', v)}
-                  placeholder="Select date"
+                  
                   className="led-input"
                 />
               </div>

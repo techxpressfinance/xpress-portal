@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import api from '../../api/client';
 import { useToast } from '../Toast';
-import { Button, Input, Select } from '../ui';
+import { Button, DatePicker, Input, Select } from '../ui';
 import { getErrorMessage } from '../../lib/utils';
 import { FREQUENCY_LABELS, money, monthly } from '../../lib/financialPosition';
 import { EXPENSE_GROUPS, expensesTotal, groupTotal } from '../../lib/expenses';
@@ -436,7 +436,7 @@ function PersonalModal({ base, profile, canEditEmail, onSaved, onClose }: {
             ? <Input label="Email" type="email" {...text('email')} />
             : <Input label="Email" value={basics.email ?? ''} disabled />}
           <Input label="Mobile" type="tel" {...text('phone')} />
-          <Input label="Date of birth" type="date" {...text('date_of_birth')} />
+          <DatePicker label="Date of birth" value={basics.date_of_birth ?? ''} onChange={(v) => setBasics((b) => ({ ...b, date_of_birth: v }))} />
           <Select label="Gender" value={form.gender ?? ''} onChange={(e) => setForm((f) => ({ ...f, gender: (e.target.value || null) as Gender | null }))}>
             <option value="">Not specified</option>
             {Object.entries(GENDER_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
@@ -446,7 +446,7 @@ function PersonalModal({ base, profile, canEditEmail, onSaved, onClose }: {
             {Object.entries(MARITAL_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
           </Select>
           <Input label="Driver's licence number" {...text('drivers_license_number')} />
-          <Input label="Licence expiry" type="date" value={form.licence_expiry ?? ''} onChange={(e) => setForm((f) => ({ ...f, licence_expiry: e.target.value || null }))} />
+          <DatePicker label="Licence expiry" value={form.licence_expiry ?? ''} onChange={(v) => setForm((f) => ({ ...f, licence_expiry: v || null }))} />
           <Input label="Licence state" value={form.licence_state ?? ''} onChange={(e) => setForm((f) => ({ ...f, licence_state: e.target.value }))} />
         </div>
         <div>
@@ -460,7 +460,7 @@ function PersonalModal({ base, profile, canEditEmail, onSaved, onClose }: {
             <div className="space-y-2">
               {form.dependants.map((d, i) => (
                 <div key={i} className="flex items-end gap-3">
-                  <div className="flex-1"><Input label={`Dependant ${i + 1} — date of birth`} type="date" value={d.date_of_birth ?? ''} onChange={(e) => setDep(i, e.target.value)} /></div>
+                  <div className="flex-1"><DatePicker label={`Dependant ${i + 1} — date of birth`} value={d.date_of_birth ?? ''} onChange={(v) => setDep(i, v)} /></div>
                   <Button variant="ghost" size="sm" onClick={() => setForm((f) => ({ ...f, dependants: f.dependants.filter((_, j) => j !== i) }))}>Remove</Button>
                 </div>
               ))}

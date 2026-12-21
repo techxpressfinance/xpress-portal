@@ -887,9 +887,12 @@ function NotesSections({ notes, scratchpad }: { notes: ApplicationNote[]; scratc
                   n.updated_at && `edited${n.updated_by_name ? ` by ${n.updated_by_name}` : ''} ${formatDateTime(n.updated_at)}`,
                   n.lender_name && `Lender: ${n.lender_name}`,
                   n.decline_reason && `Reason: ${n.decline_reason}`,
+                  n.category === 'lender_qa' && (n.answer?.trim()
+                    ? `Answered by ${n.answered_by_name || 'Team'}${n.answered_at ? ` ${formatDateTime(n.answered_at)}` : ''}`
+                    : 'Awaiting our answer'),
                   sharedWith(n),
                 ].filter(Boolean).join(' · ')}
-                content={n.content}
+                content={n.category === 'lender_qa' ? `Q: ${n.content}${n.answer?.trim() ? `\n\nA: ${n.answer}` : ''}` : n.content}
               />
             ))}
           </Section>

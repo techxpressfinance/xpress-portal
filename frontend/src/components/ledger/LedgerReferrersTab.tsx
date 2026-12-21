@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../../api/client';
 import { useToast } from '../Toast';
-import { Button, Card } from '../ui';
+import { Button, Card, DatePicker } from '../ui';
 import { formatDate, getErrorMessage } from '../../lib/utils';
 import { formatLedgerMoney, PAYMENT_METHODS, SHARE_BASE_LABEL, SHARE_STATUS_LABEL } from '../../lib/ledger';
 import type { LedgerDealRow, LedgerDealsResponse, LedgerExtraPayment, LedgerInvoice, LedgerPayee, LedgerReferrerSummary, LedgerShare, LedgerShareStatus } from '../../types';
@@ -392,7 +392,7 @@ export default function LedgerReferrersTab({ range, isOwner, canInvoice, onEditD
                     </select>
                     {(bulkStatus === 'paid' || bulkStatus === 'scheduled') && (
                       <>
-                        <input type="date" className="led-input !h-8 !w-auto text-[12.5px]" value={bulkDate} onChange={(e) => setBulkDate(e.target.value)} aria-label={bulkStatus === 'paid' ? 'Paid on' : 'Scheduled for'} />
+                        <DatePicker className="led-input !h-8 !w-auto text-[12.5px]" value={bulkDate} onChange={(v) => setBulkDate(v)} aria-label={bulkStatus === 'paid' ? 'Paid on' : 'Scheduled for'} />
                         <select className="led-input !h-8 !w-auto text-[12.5px]" aria-label="Method" value={bulkMethod} onChange={(e) => setBulkMethod(e.target.value)}>
                           {PAYMENT_METHODS.map((m) => <option key={m}>{m}</option>)}
                         </select>

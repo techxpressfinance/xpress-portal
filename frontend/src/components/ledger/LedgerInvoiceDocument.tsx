@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import api from '../../api/client';
 import { useToast } from '../Toast';
-import { Button } from '../ui';
+import { Button, DatePicker } from '../ui';
 import { downloadElementPdf } from '../../lib/pdfExport';
 import { A4_PRINT_WIDTH_PX } from '../../lib/printPage';
 import { formatDate, getErrorMessage } from '../../lib/utils';
@@ -185,7 +185,7 @@ export default function LedgerInvoiceModal({ invoice, isOwner, onClose, onPaid }
           {isOwner && (
             <div className="mr-auto flex flex-wrap items-center gap-2 text-[12.5px]">
               <span className="text-muted-foreground">Paid on</span>
-              <input type="date" className="led-input !h-8 !w-auto text-[12.5px]" value={paidOn} onChange={(e) => setPaidOn(e.target.value)} />
+              <DatePicker className="led-input !h-8 !w-auto text-[12.5px]" value={paidOn} onChange={(v) => setPaidOn(v)} />
               <select className="led-input !h-8 !w-auto text-[12.5px]" value={method} onChange={(e) => setMethod(e.target.value)}>
                 {PAYMENT_METHODS.map((m) => <option key={m}>{m}</option>)}
               </select>

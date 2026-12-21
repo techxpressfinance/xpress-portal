@@ -12,6 +12,9 @@ from app.middleware.auth import require_role
 from app.models.application_broker import ApplicationBroker
 from app.models.contact import Contact, ContactOrganization, Organization
 from app.models.kanban import ApplicationStagePlacement, KanbanBoard, KanbanColumn
+from app.routers.commitment_schedules import set_contract_status
+from app.services.contract_registry import end_date as registry_end_date
+from app.models.lending_guarantor import LendingGuarantor
 from app.models.lending_history_entry import LendingHistoryEntry, RepaymentFrequency
 from app.models.loan_application import ApplicationStatus, LoanApplication
 from app.models.user import User, UserRole
@@ -31,6 +34,7 @@ from app.schemas.lending_history import (
     LendingHistoryEntryOut,
     LendingHistoryEntryUpdate,
 )
+from app.services.lending_guarantors import guarantor_refs, set_guarantors
 from app.services.contact_history import contact_applications, participation_rows, settled_participation
 from app.services.dedupe import (
     contact_signals,
@@ -864,7 +868,7 @@ def deduplicate_contacts(
 # --- Lending history (manual entries) ---
 
 
-def _serialize_lending_entry(entry: LendingHistoryEntry, guarantor_name: Optional[str]) -> dict:
+def _serialize_lending_entry(entry: LendingHistoryEntry) -> dict:
     return {
         "id": entry.id,
         "contact_id": entry.contact_id,
@@ -876,13 +880,13 @@ def _serialize_lending_entry(entry: LendingHistoryEntry, guarantor_name: Optiona
         "repayment_frequency": entry.repayment_frequency.value if entry.repayment_frequency else None,
         "start_date": entry.start_date,
         "identifier": entry.identifier,
-        "guaranteed_by_contact_id": entry.guaranteed_by_contact_id,
-        "guaranteed_by_name": guarantor_name,
+        "guarantors": guarantor_refs(entry),
         "notes": entry.notes,
         # Paid off / sold / refinanced — the same closure the commitment
         # schedule sets (services/contract_registry.py). None = running.
         "closure_status": entry.closure_status,
-        "closed_at": entry.closed_at,
+        # None while closed with no date chosen — shown as "date not set".
+        "closed_at": registry_end_date(entry),
         "closure_notes": entry.closure_notes,
         "created_at": entry.created_at,
         "updated_at": entry.updated_at,
@@ -896,18 +900,14 @@ def _list_lending_history(contact_id: str, db: Session, tenant_id: str) -> list[
                 # Lines made from our own settled deals are already listed as
                 # applications — see services/commitment_schedule.py.
                 LendingHistoryEntry.application_id.is_(None),
-                (LendingHistoryEntry.contact_id == contact_id) | (LendingHistoryEntry.guaranteed_by_contact_id == contact_id))
+                (LendingHistoryEntry.contact_id == contact_id)
+                | LendingHistoryEntry.id.in_(
+                    db.query(LendingGuarantor.entry_id).filter(LendingGuarantor.contact_id == contact_id)
+                ))
         .order_by(LendingHistoryEntry.start_date.desc().nullslast(), LendingHistoryEntry.created_at.desc())
         .all()
     )
-    if not entries:
-        return []
-    guarantor_ids = {e.guaranteed_by_contact_id for e in entries if e.guaranteed_by_contact_id}
-    guarantor_names: dict[str, str] = {}
-    if guarantor_ids:
-        for c in db.query(Contact).filter(Contact.id.in_(guarantor_ids), Contact.tenant_id == tenant_id).all():
-            guarantor_names[c.id] = f"{c.first_name} {c.last_name}".strip()
-    return [_serialize_lending_entry(e, guarantor_names.get(e.guaranteed_by_contact_id)) for e in entries]
+    return [_serialize_lending_entry(e) for e in entries]
 
 
 def _get_contact_in_tenant(contact_id: str, tenant_id: str, db: Session) -> Contact:
@@ -915,17 +915,6 @@ def _get_contact_in_tenant(contact_id: str, tenant_id: str, db: Session) -> Cont
     if not contact:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Contact not found")
     return contact
-
-
-def _resolve_guarantor(
-    guarantor_id: Optional[str], tenant_id: str, db: Session
-) -> Optional[Contact]:
-    if not guarantor_id:
-        return None
-    guarantor = db.query(Contact).filter(Contact.id == guarantor_id, Contact.tenant_id == tenant_id).first()
-    if not guarantor:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Guarantor contact not found")
-    return guarantor
 
 
 @router.post("/{contact_id}/lending-history", response_model=LendingHistoryEntryOut, status_code=status.HTTP_201_CREATED)
@@ -937,7 +926,6 @@ def create_lending_entry(
     tenant_id: str = Depends(get_tenant_id),
 ):
     _get_contact_in_tenant(contact_id, tenant_id, db)
-    guarantor = _resolve_guarantor(data.guaranteed_by_contact_id, tenant_id, db)
 
     entry = LendingHistoryEntry(
         contact_id=contact_id,
@@ -950,14 +938,17 @@ def create_lending_entry(
         repayment_frequency=RepaymentFrequency(data.repayment_frequency) if data.repayment_frequency else None,
         start_date=data.start_date,
         identifier=data.identifier.strip() if data.identifier else None,
-        guaranteed_by_contact_id=guarantor.id if guarantor else None,
         notes=data.notes,
     )
     db.add(entry)
+    db.flush()
+    set_guarantors(db, entry, data.guarantor_contact_ids, tenant_id)
+    # A loan recorded after the fact may already be paid off, with the day it ended.
+    if data.contract_status and data.contract_status != "running":
+        set_contract_status(db, entry, data.contract_status, data.ended_on, _current_user.id, tenant_id)
     db.commit()
     db.refresh(entry)
-    guarantor_name = f"{guarantor.first_name} {guarantor.last_name}".strip() if guarantor else None
-    return _serialize_lending_entry(entry, guarantor_name)
+    return _serialize_lending_entry(entry)
 
 
 @router.patch("/{contact_id}/lending-history/{entry_id}", response_model=LendingHistoryEntryOut)
@@ -979,10 +970,9 @@ def update_lending_entry(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lending entry not found")
 
     payload = data.model_dump(exclude_unset=True)
-    if "guaranteed_by_contact_id" in payload:
-        guarantor = _resolve_guarantor(payload["guaranteed_by_contact_id"], tenant_id, db)
-        entry.guaranteed_by_contact_id = guarantor.id if guarantor else None
-        payload.pop("guaranteed_by_contact_id")
+    wanted_status = payload.pop("contract_status", None)
+    ended_on = payload.pop("ended_on", None)
+    set_guarantors(db, entry, payload.pop("guarantor_contact_ids", None), tenant_id)
     if "repayment_frequency" in payload:
         freq = payload.pop("repayment_frequency")
         entry.repayment_frequency = RepaymentFrequency(freq) if freq else None
@@ -991,15 +981,10 @@ def update_lending_entry(
             payload[key] = payload[key].strip() or None
     for field, value in payload.items():
         setattr(entry, field, value)
+    set_contract_status(db, entry, wanted_status, ended_on, _current_user.id, tenant_id)
     db.commit()
     db.refresh(entry)
-
-    guarantor_name = None
-    if entry.guaranteed_by_contact_id:
-        g = db.query(Contact).filter(Contact.id == entry.guaranteed_by_contact_id).first()
-        if g:
-            guarantor_name = f"{g.first_name} {g.last_name}".strip()
-    return _serialize_lending_entry(entry, guarantor_name)
+    return _serialize_lending_entry(entry)
 
 
 @router.delete("/{contact_id}/lending-history/{entry_id}", status_code=status.HTTP_204_NO_CONTENT)

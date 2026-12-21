@@ -872,6 +872,16 @@ table {
   box-shadow: 0 0 0 3px var(--led-accent-tint);
 }
 
+/* A field box holding its own input (DatePicker, MonthPicker). */
+div.led-input:focus-within {
+  border-color: var(--led-accent);
+  box-shadow: 0 0 0 3px var(--led-accent-tint);
+}
+/* ...whose box shows the focus, so the input inside draws no ring of its own. */
+div.led-input > input:focus-visible {
+  outline: none;
+}
+
 .led-input::placeholder {
   color: var(--led-muted-2);
 }
@@ -1752,3 +1762,24 @@ table {
     transform: none !important;
   }
 }
+
+/* ── Org chart (components/orgchart/OrgChart.tsx) ─────────────────────
+   A top-down tree: each level is a <ul>, each box an <li>; the connector
+   lines are the li/ul pseudo-elements. */
+.orgchart { --oc-line: var(--led-line-strong); --oc-gap: 22px; display: inline-block; min-width: 100%; }
+.orgchart ul { position: relative; display: flex; justify-content: center; margin: 0; padding: var(--oc-gap) 0 0; list-style: none; }
+.orgchart li { position: relative; display: flex; flex-direction: column; align-items: center; padding: var(--oc-gap) 8px 0; }
+.orgchart li::before,
+.orgchart li::after { content: ''; position: absolute; top: 0; right: 50%; width: 50%; height: var(--oc-gap); border-top: 1.5px solid var(--oc-line); }
+.orgchart li::after { right: auto; left: 50%; border-left: 1.5px solid var(--oc-line); }
+.orgchart li:only-child::before { display: none; }
+.orgchart li:only-child::after { border-top: 0; }
+.orgchart li:first-child::before,
+.orgchart li:last-child::after { border: 0 none; }
+.orgchart li:last-child::before { border-right: 1.5px solid var(--oc-line); border-top-right-radius: 7px; }
+.orgchart li:first-child:not(:only-child)::after { border-top-left-radius: 7px; }
+.orgchart ul ul::before { content: ''; position: absolute; top: 0; left: 50%; height: var(--oc-gap); border-left: 1.5px solid var(--oc-line); }
+.orgchart > ul { padding-top: 0; }
+.orgchart > ul > li { padding-top: 0; }
+.orgchart > ul > li::before,
+.orgchart > ul > li::after { display: none; }

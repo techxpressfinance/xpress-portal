@@ -4,7 +4,7 @@ import AssetIdentifierFields from './AssetIdentifierFields';
 import api from '../api/client';
 import { useToast } from './Toast';
 import { useConfirm } from '../hooks/useConfirm';
-import { Card, Badge, Button } from './ui';
+import { Card, Badge, Button, DatePicker } from './ui';
 import { getErrorMessage, formatDate } from '../lib/utils';
 import { downloadElementPdf, elementPdfBlob } from '../lib/pdfExport';
 import { A4_PRINT_WIDTH_PX, PRINT_INSET } from '../lib/printPage';
@@ -1039,6 +1039,20 @@ function Text({
   disabled?: boolean;
   maxLength?: number;
 }) {
+  if (type === 'date') {
+    return (
+      <div className="block">
+        <span className="block text-[11.5px] text-muted-foreground mb-1">{label}</span>
+        <DatePicker
+          aria-label={label}
+          value={String(value ?? '')}
+          onChange={onChange}
+          disabled={disabled}
+          className="!h-[34px] !rounded-md !px-2.5 text-[13px]"
+        />
+      </div>
+    );
+  }
   return (
     <label className="block">
       <span className="block text-[11.5px] text-muted-foreground mb-1">{label}</span>

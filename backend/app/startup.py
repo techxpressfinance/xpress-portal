@@ -173,6 +173,7 @@ def purge_soft_deleted_applications() -> None:
     from app.models.application_calculator import ApplicationCalculator
     from app.models.application_clawback import ApplicationClawback
     from app.models.application_note import ApplicationNote
+    from app.models.application_note_share import ApplicationNoteShare
     from app.models.client_alert import ClientAlert
     from app.models.document import Document
     from app.models.document_request import DocumentRequest
@@ -195,6 +196,8 @@ def purge_soft_deleted_applications() -> None:
                     except Exception:
                         logger.warning("Could not delete stored file for purged document %s", doc.id)
                 db.delete(doc)
+            note_ids = db.query(ApplicationNote.id).filter(ApplicationNote.application_id == application.id)
+            db.query(ApplicationNoteShare).filter(ApplicationNoteShare.note_id.in_(note_ids.scalar_subquery())).delete(synchronize_session=False)
             db.query(ApplicationNote).filter(ApplicationNote.application_id == application.id).delete()
             db.query(ApplicationClawback).filter(ApplicationClawback.application_id == application.id).delete()
             db.query(ClientAlert).filter(ClientAlert.application_id == application.id).delete()

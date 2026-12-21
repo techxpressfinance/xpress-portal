@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import api from '../../api/client';
 import { useToast } from '../Toast';
-import { Button, SearchSelect } from '../ui';
+import { Button, DatePicker, SearchSelect } from '../ui';
 import { getErrorMessage } from '../../lib/utils';
 import { CATEGORY_STYLE } from '../../lib/ledger';
 import type { LedgerBroker, LedgerCategory, LedgerDealRow } from '../../types';
@@ -63,7 +63,7 @@ export default function LedgerNewDealModal({ brokers, onClose, onCreated }: {
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="block">
           <span className={labelCls}>Settled on</span>
-          <input type="date" className={inputCls} value={settledOn} onChange={(e) => setSettledOn(e.target.value)} />
+          <DatePicker className={inputCls} value={settledOn} onChange={(v) => setSettledOn(v)} />
         </label>
         <label className="block">
           <span className={labelCls}>Kind of deal</span>

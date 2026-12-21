@@ -171,12 +171,6 @@ export default function NotesHistoryDocument({
           </div>
         </div>
 
-        {history.hidden_count > 0 && (
-          <p style={{ margin: '10px 0 0', fontSize: 11, color: MUTED }}>
-            {history.hidden_count} other loan{history.hidden_count === 1 ? ' is' : 's are'} handled by other brokers and not included.
-          </p>
-        )}
-
         {/* Detail */}
         {layout === 'by_loan'
           ? loans.map((loan) => (

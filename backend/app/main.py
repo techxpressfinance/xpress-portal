@@ -23,7 +23,7 @@ from app import models as _models  # noqa: F401 — registers every model on Bas
 # Imported for its side effect: registers the before_flush hook that keeps each
 # client account linked to its contact profile.
 from app.services import client_identity as _client_identity  # noqa: F401
-from app.routers import activity_logs, application_calculators, application_notes, applications, arrears, auth, broker_analytics, broker_groups, clawbacks, client_alerts, client_messages, commitment_schedules, contact_profile, contacts, dashboard, decline_reasons, documents, entity_notes, external_referrers, invitations, kanban, leads, ledger, lenders, lender_submissions, messages, notes_history, organizations, public_apply, public_track, quote_sheets, referrals, referrer, search, service_requests, settled_deals_analytics, settlement_checklists, standalone_quote_sheets, super_admin, tasks, tax_invoices, tenants, tracking_links, users, vin_checks
+from app.routers import activity_logs, application_calculators, application_notes, applications, arrears, auth, broker_analytics, broker_groups, clawbacks, client_alerts, client_messages, commitment_schedules, contact_profile, contacts, dashboard, decline_reasons, documents, entity_notes, external_referrers, invitations, kanban, leads, ledger, lenders, lender_submissions, messages, notes_history, org_charts, organizations, public_apply, public_track, quote_sheets, referrals, referrer, search, service_requests, settled_deals_analytics, settlement_checklists, standalone_quote_sheets, super_admin, tasks, tax_invoices, tenants, tracking_links, users, vin_checks
 
 # Configure logging
 logging.basicConfig(
@@ -87,6 +87,7 @@ app.include_router(applications.router)
 app.include_router(application_notes.router)
 app.include_router(decline_reasons.router)
 app.include_router(notes_history.router)
+app.include_router(org_charts.router)
 app.include_router(client_messages.router)
 app.include_router(client_alerts.router)
 app.include_router(documents.router)

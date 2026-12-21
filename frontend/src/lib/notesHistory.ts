@@ -13,6 +13,7 @@ import { formatDate, formatDateTime } from './utils';
 export const NOTE_TABS: { category: NoteCategory; label: string }[] = [
   { category: 'general', label: 'Deal Notes' },
   { category: 'compliance', label: 'Compliance' },
+  { category: 'lender_qa', label: 'Lender Q&A' },
   { category: 'learning', label: 'My Learnings' },
   { category: 'decline', label: 'Decline Notes' },
   { category: 'scratchpad', label: 'Sticky notes' },
@@ -33,12 +34,18 @@ export function notesForCategory(notes: ApplicationNote[], category: FeedCategor
   return notes.filter((n) => n.category === category);
 }
 
-export type HistorySection = 'decline' | 'submissions' | 'compliance' | 'learning' | 'scratchpad' | 'general';
+/** A Lender Q&A note still waiting on the team's answer. */
+export function isOpenQuestion(note: ApplicationNote): boolean {
+  return note.category === 'lender_qa' && !note.answer?.trim();
+}
+
+export type HistorySection = 'decline' | 'submissions' | 'lender_qa' | 'compliance' | 'learning' | 'scratchpad' | 'general';
 
 /** Export sections in reading order — the outcome first, then how we got there. */
 export const HISTORY_SECTIONS: { key: HistorySection; label: string; defaultOn: boolean }[] = [
   { key: 'decline', label: 'Decline notes', defaultOn: true },
   { key: 'submissions', label: 'Submitted to lender', defaultOn: true },
+  { key: 'lender_qa', label: 'Lender Q&A', defaultOn: true },
   { key: 'compliance', label: 'Compliance notes', defaultOn: true },
   { key: 'learning', label: 'My Learnings', defaultOn: true },
   { key: 'scratchpad', label: 'Sticky notes', defaultOn: true },
@@ -126,6 +133,16 @@ export function sectionEntries(loan: NotesHistoryLoan, section: HistorySection):
         return {
           meta: `Last edited by ${n.updated_by_name || n.author_name || 'Staff'} · ${formatDateTime(n.updated_at || n.created_at)}`,
           body: [n.content],
+        };
+      }
+      if (section === 'lender_qa') {
+        return {
+          title: `${n.lender_name || 'Lender'} asked${n.answer?.trim() ? '' : ' · awaiting our answer'}`,
+          meta: [
+            authorLine(n.author_name, n.created_at, n.updated_by_name, n.updated_at),
+            n.answered_at ? `answered by ${n.answered_by_name || 'Staff'} ${formatDateTime(n.answered_at)}` : '',
+          ].filter(Boolean).join(' · '),
+          body: [`Q: ${n.content}`, n.answer?.trim() ? `A: ${n.answer}` : 'A: (not answered yet)'],
         };
       }
       const title = section === 'decline'

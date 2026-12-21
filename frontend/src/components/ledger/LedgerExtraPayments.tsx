@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import api from '../../api/client';
 import { useToast } from '../Toast';
 import { useConfirm } from '../../hooks/useConfirm';
-import { Button, Card, SearchSelect } from '../ui';
+import { Button, Card, DatePicker, SearchSelect } from '../ui';
 import { formatDate, getErrorMessage } from '../../lib/utils';
 import { extraPaymentStatusText, formatLedgerMoney, PAYMENT_CATEGORY_LABEL, PAYMENT_METHODS } from '../../lib/ledger';
 import type { LedgerExtraPayment, LedgerPayee, LedgerPaymentCategory } from '../../types';
@@ -234,7 +234,7 @@ export function LedgerPaymentModal({ payment, payees, dealOptions, defaultPayeeK
         </label>
         <label className="block">
           <span className={labelCls}>Month / date it belongs to</span>
-          <input type="date" className={inputCls} value={date} onChange={(e) => setDate(e.target.value)} />
+          <DatePicker className={inputCls} value={date} onChange={(v) => setDate(v)} />
         </label>
         <label className="block">
           <span className={labelCls}>What for</span>
@@ -317,13 +317,13 @@ export function LedgerPaymentModal({ payment, payees, dealOptions, defaultPayeeK
         {status !== 'paid' && (
           <label className="block">
             <span className={labelCls}>Scheduled for</span>
-            <input type="date" className={inputCls} value={scheduledOn} onChange={(e) => pickScheduled(e.target.value)} />
+            <DatePicker className={inputCls} value={scheduledOn} onChange={(v) => pickScheduled(v)} />
           </label>
         )}
         {status === 'paid' && (
           <label className="block">
             <span className={labelCls}>Paid on</span>
-            <input type="date" className={inputCls} value={paidOn} onChange={(e) => setPaidOn(e.target.value)} />
+            <DatePicker className={inputCls} value={paidOn} onChange={(v) => setPaidOn(v)} />
           </label>
         )}
         {status !== 'unpaid' && (

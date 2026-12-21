@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import api from '../../api/client';
 import { useToast } from '../../components/Toast';
 import { useConfirm } from '../../hooks/useConfirm';
-import { Button, Card, PageHeader, SearchSelect } from '../../components/ui';
+import { Button, Card, DatePicker, PageHeader, SearchSelect } from '../../components/ui';
 import { ListSkeleton } from '../../components/ui/Skeletons';
 import NotFound from '../../components/NotFound';
 import XpressPrintHeader from '../../components/print/XpressPrintHeader';
@@ -338,9 +338,9 @@ export default function PrivateLedger() {
             </select>
             {preset === 'custom' && (
               <>
-                <input type="date" aria-label="From" className={filterCls} value={range.from} onChange={(e) => setRange((r) => ({ ...r, from: e.target.value }))} />
+                <DatePicker aria-label="From" className={filterCls} value={range.from} onChange={(v) => setRange((r) => ({ ...r, from: v }))} />
                 <span className="text-muted-foreground">–</span>
-                <input type="date" aria-label="To" className={filterCls} value={range.to} onChange={(e) => setRange((r) => ({ ...r, to: e.target.value }))} />
+                <DatePicker aria-label="To" className={filterCls} value={range.to} onChange={(v) => setRange((r) => ({ ...r, to: v }))} />
               </>
             )}
             {tab === 'deals' && !extrasView && brokers.length > 0 && (

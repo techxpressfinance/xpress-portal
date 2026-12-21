@@ -7,7 +7,7 @@ import { useDiscardGuard } from '../../hooks/useDiscardGuard';
 import { useConfirm } from '../../hooks/useConfirm';
 import { duplicateEmailOwner, useContactEmailCheck, type EmailOwner } from '../../hooks/useContactEmailCheck';
 import { Card, PageHeader, Button, Badge, Input, Select, Breadcrumbs, DatePicker, DetailSkeleton } from '../../components/ui';
-import { formatDate, getErrorMessage } from '../../lib/utils';
+import { formatDate, getErrorMessage, toLocalDateInput, todayIso } from '../../lib/utils';
 import { APPLICATION_STATUSES } from '../../types';
 import TrustNoAbnDialog from '../../components/TrustNoAbnDialog';
 import SettlementChecklistDialog from '../../components/SettlementChecklistDialog';
@@ -15,13 +15,16 @@ import ArrearsSection from '../../components/arrears/ArrearsSection';
 import CommitmentScheduleSection, { ContractClosureDialog, type ContractClosureAnswer, type ContractStatus } from '../../components/CommitmentScheduleSection';
 import PortalAccess from '../../components/clients/PortalAccess';
 import ContactLendingHistory from '../../components/clients/ContactLendingHistory';
+import GuarantorsField from '../../components/clients/GuarantorsField';
 import ReferrerHistory from '../../components/ReferrerHistory';
 import { ClawbackHistory } from '../../components/ClawbacksPanel';
 import StartContactApplication from '../../components/clients/StartContactApplication';
 import NotesHistoryModal from '../../components/notes/NotesHistoryModal';
+import SharedLoanNotes from '../../components/notes/SharedLoanNotes';
+import GuaranteeExposure from '../../components/orgchart/GuaranteeExposure';
 import PersonProfileBoard from '../../components/profile/PersonProfileBoard';
 import { clearsApproval, LOAN_TYPE_LABELS, loanTypeOptions, ENTITY_TYPES, ENTITY_TYPE_CONFIG, TRUST_TYPES, LOAN_CATEGORIES, findLoanSubType } from '../../lib/constants';
-import type { ContactDetail as ContactDetailType, ContactApplication, EntityType, LendingHistoryEntry, RepaymentFrequency, TrustType } from '../../types';
+import type { ContactDetail as ContactDetailType, ContactApplication, EntityType, GuarantorRef, LendingHistoryEntry, RepaymentFrequency, TrustType } from '../../types';
 
 const REPAYMENT_FREQUENCIES: { value: RepaymentFrequency; label: string; short: string }[] = [
   { value: 'weekly', label: 'Weekly', short: 'wk' },
@@ -598,93 +601,26 @@ interface LendingEntryForm {
   repayment_frequency: '' | RepaymentFrequency;
   start_date: string;
   identifier: string;
-  guaranteed_by_contact_id: string;
-  guaranteed_by_name: string;
+  guarantors: GuarantorRef[];
   notes: string;
+  /** Running, or how it ended — and the day it ended (required then). */
+  contract_status: ContractStatus;
+  ended_on: string;
 }
 
 const EMPTY_LENDING_FORM: LendingEntryForm = {
   lender_name: '', amount: '', balloon: '', other_broker_name: '',
   repayment_amount: '', repayment_frequency: '', start_date: '',
-  identifier: '', guaranteed_by_contact_id: '', guaranteed_by_name: '', notes: '',
+  identifier: '', guarantors: [], notes: '',
+  contract_status: 'running', ended_on: '',
 };
 
-function GuarantorPicker({
-  value, name, onPick, excludeContactId,
-}: {
-  value: string;
-  name: string;
-  onPick: (id: string, label: string) => void;
-  excludeContactId?: string;
-}) {
-  const [query, setQuery] = useState(name);
-  const [results, setResults] = useState<{ id: string; first_name: string; last_name: string }[]>([]);
-  const [open, setOpen] = useState(false);
-  const [searching, setSearching] = useState(false);
-
-  useEffect(() => { setQuery(name); }, [name]);
-
-  useEffect(() => {
-    if (!open) return;
-    let cancelled = false;
-    setSearching(true);
-    const t = setTimeout(() => {
-      api.get('/contacts', { params: { search: query || undefined, page: 1, per_page: 20 } })
-        .then(({ data }) => {
-          if (cancelled) return;
-          const items = (data.items || []).filter((c: { id: string }) => c.id !== excludeContactId);
-          setResults(items);
-        })
-        .catch(() => { if (!cancelled) setResults([]); })
-        .finally(() => { if (!cancelled) setSearching(false); });
-    }, 200);
-    return () => { cancelled = true; clearTimeout(t); };
-  }, [query, open, excludeContactId]);
-
-  return (
-    <div className="relative">
-      <Input
-        placeholder="Search contacts…"
-        value={query}
-        onFocus={() => setOpen(true)}
-        onBlur={() => setTimeout(() => setOpen(false), 150)}
-        onChange={e => { setQuery(e.target.value); setOpen(true); }}
-      />
-      {value && (
-        <button
-          type="button"
-          className="absolute right-2 top-1/2 -translate-y-1/2 text-[12px] text-muted-foreground hover:text-foreground"
-          onClick={() => { onPick('', ''); setQuery(''); }}
-        >
-          Clear
-        </button>
-      )}
-      {open && (
-        <div className="absolute z-10 mt-1 w-full rounded-lg border border-border bg-background shadow-lg max-h-60 overflow-y-auto">
-          {searching ? (
-            <div className="px-3 py-2 text-[13px] text-muted-foreground">Searching…</div>
-          ) : results.length === 0 ? (
-            <div className="px-3 py-2 text-[13px] text-muted-foreground">No matches</div>
-          ) : (
-            results.map(c => {
-              const label = `${c.first_name} ${c.last_name}`.trim();
-              return (
-                <button
-                  key={c.id}
-                  type="button"
-                  className="block w-full text-left px-3 py-2 text-[13px] hover:bg-secondary/50"
-                  onMouseDown={() => { onPick(c.id, label); setQuery(label); setOpen(false); }}
-                >
-                  {label}
-                </button>
-              );
-            })
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
+const LENDING_STATUS_OPTIONS: { value: ContractStatus; label: string }[] = [
+  { value: 'running', label: 'Running' },
+  { value: 'paid_off', label: 'Paid off' },
+  { value: 'sold', label: 'Sold' },
+  { value: 'refinanced', label: 'Refinanced' },
+];
 
 function LendingEntryModal({ contactId, entry, onClose, onSaved }: {
   contactId: string;
@@ -704,10 +640,13 @@ function LendingEntryModal({ contactId, entry, onClose, onSaved }: {
     repayment_frequency: entry.repayment_frequency ?? '',
     start_date: entry.start_date ?? '',
     identifier: entry.identifier ?? '',
-    guaranteed_by_contact_id: entry.guaranteed_by_contact_id ?? '',
-    guaranteed_by_name: entry.guaranteed_by_name ?? '',
+    guarantors: entry.guarantors ?? [],
     notes: entry.notes ?? '',
+    contract_status: entry.closure_status ?? 'running',
+    ended_on: toLocalDateInput(entry.closed_at),
   } : EMPTY_LENDING_FORM);
+  const initialEndedOn = entry ? toLocalDateInput(entry.closed_at) : '';
+  const closed = form.contract_status !== 'running';
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -721,6 +660,11 @@ function LendingEntryModal({ contactId, entry, onClose, onSaved }: {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.lender_name.trim() || !form.amount) return;
+    // Closing a running loan needs its date; an older closed one may stay "date not set".
+    if (closed && !form.ended_on && !entry?.closure_status) {
+      toast('Choose the date the loan was paid off, sold or refinanced', 'error');
+      return;
+    }
     setSaving(true);
     try {
       const payload = {
@@ -732,8 +676,11 @@ function LendingEntryModal({ contactId, entry, onClose, onSaved }: {
         repayment_frequency: form.repayment_frequency || null,
         start_date: form.start_date || null,
         identifier: form.identifier.trim() || null,
-        guaranteed_by_contact_id: form.guaranteed_by_contact_id || null,
+        guarantor_contact_ids: form.guarantors.map(g => g.id),
         notes: form.notes.trim() || null,
+        contract_status: form.contract_status,
+        // Only a date the desk entered or changed is sent.
+        ...(closed && form.ended_on && form.ended_on !== initialEndedOn ? { ended_on: form.ended_on } : {}),
       };
       const { data } = isEdit && entry
         ? await api.patch<LendingHistoryEntry>(`/contacts/${contactId}/lending-history/${entry.id}`, payload)
@@ -797,16 +744,37 @@ function LendingEntryModal({ contactId, entry, onClose, onSaved }: {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
+              <label className={LABEL}>Status</label>
+              <Select value={form.contract_status} onChange={e => update('contract_status', e.target.value as ContractStatus)}>
+                {LENDING_STATUS_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </Select>
+            </div>
+            {closed && (
+              <div>
+                <DatePicker
+                  label="Date ended *"
+                  value={form.ended_on}
+                  max={todayIso()}
+                  min={form.start_date || undefined}
+                  placeholder={entry?.closure_status && !entry.closed_at ? 'Date not set' : 'DD/MM/YYYY'}
+                  onChange={(v) => update('ended_on', v)}
+                />
+                <p className="mt-1 text-[11.5px] text-muted-foreground">When it was paid off, sold or refinanced.</p>
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
               <label className={LABEL}>Identifier</label>
               <Input placeholder="Contract / account number" value={form.identifier} onChange={e => update('identifier', e.target.value)} />
             </div>
             <div>
-              <label className={LABEL}>Guaranteed By</label>
-              <GuarantorPicker
-                value={form.guaranteed_by_contact_id}
-                name={form.guaranteed_by_name}
-                excludeContactId={contactId}
-                onPick={(id, label) => setForm(f => ({ ...f, guaranteed_by_contact_id: id, guaranteed_by_name: label }))}
+              <label className={LABEL}>Guaranteed by</label>
+              <GuarantorsField
+                value={form.guarantors}
+                excludeContactIds={[contactId]}
+                onChange={(next) => update('guarantors', next)}
               />
             </div>
           </div>
@@ -990,7 +958,7 @@ export default function ContactDetail() {
     setClosingLoanBusy(true);
     try {
       for (const a of answers) {
-        await api.post(`/commitment-schedules/contracts/${a.line_id}/close`, { status: a.status, notes: a.notes || null });
+        await api.post(`/commitment-schedules/contracts/${a.line_id}/close`, { status: a.status, notes: a.notes || null, ended_on: a.ended_on });
       }
       setClosingLoan(null);
       toast('Loan closed', 'success');
@@ -1050,7 +1018,7 @@ export default function ContactDetail() {
       }}>Keep as separate person</Button></Card>}
       {startingApplication && <StartContactApplication contactId={contact.id} onClose={() => setStartingApplication(false)} />}
       <nav className="flex flex-wrap gap-5 border-b border-border pb-3 text-sm" aria-label="Profile sections">
-        <a href="#overview" className="hover:text-primary">Overview</a><a href="#notes" className="hover:text-primary">Notes</a><a href="#financial-position" className="hover:text-primary">Financial position</a><a href="#lending-history" className="hover:text-primary">Lending history</a><a href="#referrers" className="hover:text-primary">Referrers</a><a href="#entities" className="hover:text-primary">Entities</a><a href="#portal-access" className="hover:text-primary">Portal access</a>
+        <a href="#overview" className="hover:text-primary">Overview</a><a href="#notes" className="hover:text-primary">Notes</a><a href="#financial-position" className="hover:text-primary">Financial position</a><a href="#lending-history" className="hover:text-primary">Lending history</a><a href="#guarantees" className="hover:text-primary">Guarantees</a><a href="#referrers" className="hover:text-primary">Referrers</a><a href="#entities" className="hover:text-primary">Entities</a><a href="#portal-access" className="hover:text-primary">Portal access</a>
       </nav>
       <div className="grid gap-4 sm:grid-cols-3">
         <Card><p className="text-sm text-muted-foreground">Applications & settlements</p><p className="text-2xl font-semibold mt-1">{contact.applications.length}</p></Card>
@@ -1075,8 +1043,14 @@ export default function ContactDetail() {
         />
       </section>
 
+      <SharedLoanNotes key={contact.id} subjectType="contact" subjectId={contact.id} />
+
       <section id="lending-history" className="scroll-mt-6">
         <ContactLendingHistory key={contact.id} contact={contact} onAdd={() => setLendingModal({ entry: null })} onNotes={() => setShowNotesHistory(true)} onEditLoan={entry => setLendingModal({ entry })} onDeleteLoan={handleDeleteLendingEntry} onChangeLoanStatus={(entry, next) => void handleLoanStatus(entry, next)} onEditApplication={setEditingApp} deletingId={deletingEntryId} />
+      </section>
+      {/* Every entity they're linked to and the loans they guarantee. */}
+      <section id="guarantees" className="scroll-mt-6">
+        <GuaranteeExposure key={`ge-${contact.id}-${scheduleKey}-${contact.lending_history.map(e => e.updated_at).join()}`} contactId={contact.id} />
       </section>
       <ClawbackHistory key={`cb-${contact.id}`} contactId={contact.id} />
       {/* Who brought each of this client's loans in, and how that changed. */}

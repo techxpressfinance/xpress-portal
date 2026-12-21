@@ -1,107 +1,55 @@
-import { useEffect, useRef, useState, forwardRef, type InputHTMLAttributes } from 'react';
+import { forwardRef, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { format, parseISO, isValid } from 'date-fns';
-import { DayPicker } from 'react-day-picker';
-import { rafThrottle } from '../../lib/utils';
-import { CalendarIcon, XMarkIcon } from '@heroicons/react/24/outline';
+import { isValid, parseISO } from 'date-fns';
+import { DayPicker, type Matcher } from 'react-day-picker';
+import { displayDate, parseDateText } from '../../lib/dateInput';
+import { DateFieldShell, type DateFieldProps } from './DateFieldShell';
+import { useMergedRef, usePopover, useTypedDate } from './useTypedDate';
 
-interface DatePickerProps extends Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange' | 'type'> {
-  label?: string;
-  error?: string;
-  value?: string;
-  onChange?: (value: string) => void;
-  placeholder?: string;
-  clearable?: boolean;
-}
-
-const formatInputDate = (date: Date) => format(date, 'yyyy-MM-dd');
-
-const parseDate = (val: string): Date | undefined => {
-  if (!val) return undefined;
-  const d = parseISO(val);
+const toDate = (iso?: string | null): Date | undefined => {
+  if (!iso) return undefined;
+  const d = parseISO(iso);
   return isValid(d) ? d : undefined;
 };
 
-const DatePicker = forwardRef<HTMLInputElement, DatePickerProps>(
-  ({ label, error, value, onChange, placeholder = 'Select date…', className = '', clearable = true, disabled, ...props }, ref) => {
-    const [open, setOpen] = useState(false);
-    const [dropdownStyle, setDropdownStyle] = useState<React.CSSProperties>({});
-    const containerRef = useRef<HTMLDivElement>(null);
-    const buttonRef = useRef<HTMLButtonElement>(null);
-    const dropdownRef = useRef<HTMLDivElement>(null);
-    const selectedDate = parseDate(value || '');
+const ddmmyyyy = (iso: string) => displayDate(iso);
 
-    const updatePosition = () => {
-      if (!buttonRef.current) return;
-      const rect = buttonRef.current.getBoundingClientRect();
-      const spaceBelow = window.innerHeight - rect.bottom;
-      const dropdownHeight = 340;
-      const top = spaceBelow >= dropdownHeight || spaceBelow >= rect.top
-        ? rect.bottom + window.scrollY + 6
-        : rect.top + window.scrollY - dropdownHeight - 6;
-      setDropdownStyle({
-        position: 'absolute',
-        top,
-        left: rect.left + window.scrollX,
-        minWidth: Math.max(rect.width, 300),
-        zIndex: 9999,
-      });
-    };
+/**
+ * A date field: type it (DD/MM/YYYY — slashes go in for you), paste it in
+ * almost any format (21/12/2026, 2026-12-21, 21 Dec 2026, Dec 21, 2026...),
+ * copy it out, or pick it from the calendar. The value is ISO `yyyy-MM-dd`.
+ */
+const DatePicker = forwardRef<HTMLInputElement, DateFieldProps>(
+  ({ label, error, value, onChange, placeholder = 'DD/MM/YYYY', clearable = true, disabled, className = '', min, max, id, ...rest }, ref) => {
+    const autoId = useId();
+    const inputId = id || autoId;
+    const boxRef = useRef<HTMLDivElement>(null);
+    const [inputEl, setInputRef] = useMergedRef(ref);
+    const { open, setOpen, toggle, style, popRef } = usePopover(boxRef, 340, 300);
+    const field = useTypedDate({ value, onChange, parse: parseDateText, display: displayDate, kind: 'date' });
+    const selected = toDate(value);
 
-    useEffect(() => {
-      const handleClick = (e: MouseEvent) => {
-        const target = e.target as Node;
-        if (!containerRef.current?.contains(target) && !dropdownRef.current?.contains(target)) {
-          setOpen(false);
-        }
-      };
-      const handleEscape = (e: KeyboardEvent) => {
-        if (e.key === 'Escape') setOpen(false);
-      };
-      const handleReposition = rafThrottle(() => { if (open) updatePosition(); });
-      if (open) {
-        document.addEventListener('mousedown', handleClick);
-        document.addEventListener('keydown', handleEscape);
-        window.addEventListener('scroll', handleReposition, true);
-        window.addEventListener('resize', handleReposition);
-      }
-      return () => {
-        handleReposition.cancel();
-        document.removeEventListener('mousedown', handleClick);
-        document.removeEventListener('keydown', handleEscape);
-        window.removeEventListener('scroll', handleReposition, true);
-        window.removeEventListener('resize', handleReposition);
-      };
-    }, [open]);
+    const outOfRange = value && ((min && value < min) || (max && value > max));
+    const message = error
+      || (field.invalid ? 'Not a date we can read — use DD/MM/YYYY' : undefined)
+      || (outOfRange ? (min && value! < min ? `Must be on or after ${ddmmyyyy(min)}` : `Must be on or before ${ddmmyyyy(max!)}`) : undefined);
 
-    const handleToggle = () => {
-      if (disabled) return;
-      if (!open) updatePosition();
-      setOpen(!open);
-    };
+    const disabledDays: Matcher[] = [];
+    if (toDate(min)) disabledDays.push({ before: toDate(min)! });
+    if (toDate(max)) disabledDays.push({ after: toDate(max)! });
 
-    const handleSelect = (date: Date | undefined) => {
-      if (date) onChange?.(formatInputDate(date));
-      setOpen(false);
-    };
-
-    const handleClear = (e: React.MouseEvent) => {
-      e.stopPropagation();
-      onChange?.('');
-    };
-
-    const displayValue = selectedDate ? format(selectedDate, 'dd MMM yyyy') : '';
-
-    const dropdown = open ? createPortal(
-      <div
-        ref={dropdownRef}
-        style={dropdownStyle}
-        className="rounded-xl border border-[var(--led-line)] bg-[var(--led-surface)] shadow-xl p-3"
-      >
+    const popover = open ? createPortal(
+      <div ref={popRef} style={style} className="rounded-xl border border-[var(--led-line)] bg-[var(--led-surface)] shadow-xl p-3" role="dialog" aria-label="Choose a date">
         <DayPicker
           mode="single"
-          selected={selectedDate}
-          onSelect={handleSelect}
+          selected={selected}
+          defaultMonth={selected ?? toDate(max) ?? undefined}
+          disabled={disabledDays}
+          onSelect={(d) => {
+            if (d) field.choose(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
+            setOpen(false);
+            inputEl.current?.focus();
+          }}
           captionLayout="dropdown"
           startMonth={new Date(1900, 0)}
           endMonth={new Date(new Date().getFullYear() + 5, 11)}
@@ -124,60 +72,43 @@ const DatePicker = forwardRef<HTMLInputElement, DatePickerProps>(
             selected: '[&>button]:bg-[var(--led-ink)] [&>button]:text-white [&>button]:hover:bg-[var(--led-ink-2)]',
             today: '[&>button]:ring-1 [&>button]:ring-[var(--led-muted-2)] [&>button]:font-semibold',
             outside: '[&>button]:text-[var(--led-muted-2)]',
-            disabled: '[&>button]:text-[var(--led-muted-2)] [&>button]:cursor-not-allowed [&>button]:hover:bg-transparent',
+            disabled: '[&>button]:text-[var(--led-muted-2)] [&>button]:opacity-40 [&>button]:cursor-not-allowed [&>button]:hover:bg-transparent',
           }}
         />
       </div>,
-      document.body
+      document.body,
     ) : null;
 
     return (
-      <div ref={containerRef} className="relative">
-        {label && (
-          <label className="block text-[13px] font-medium text-foreground mb-1.5">{label}</label>
-        )}
-        <button
-          ref={buttonRef}
-          type="button"
-          onClick={handleToggle}
-          className={`led-input text-left flex items-center justify-between h-10 w-full cursor-pointer ${error ? '!border-[var(--led-danger)] !shadow-[0_0_0_3px_var(--led-danger-tint)]' : ''} ${className}`}
-          disabled={disabled}
-          aria-haspopup="dialog"
-          aria-expanded={open}
-        >
-          <span className={displayValue ? 'text-[var(--led-ink)]' : 'text-[var(--led-muted-2)]'}>
-            {displayValue || placeholder}
-          </span>
-          <div className="flex items-center gap-1.5">
-            {clearable && displayValue && (
-              <span
-                role="button"
-                tabIndex={-1}
-                onClick={handleClear}
-                className="flex items-center justify-center w-4 h-4 rounded-sm text-[var(--led-muted-2)] hover:text-[var(--led-ink-2)] hover:bg-[var(--led-surface-2)] transition-colors"
-              >
-                <XMarkIcon className="h-3 w-3" />
-              </span>
-            )}
-            <CalendarIcon className="h-4 w-4 text-[var(--led-muted-2)]" />
-          </div>
-        </button>
-        {error && <p className="mt-1.5 text-[12px] text-destructive font-medium">{error}</p>}
-
-        <input
-          ref={ref}
-          type="date"
-          value={value || ''}
-          onChange={(e) => onChange?.(e.target.value)}
-          className="sr-only"
-          tabIndex={-1}
-          {...props}
-        />
-
-        {dropdown}
-      </div>
+      <DateFieldShell
+        inputRef={setInputRef}
+        boxRef={boxRef}
+        inputId={inputId}
+        label={label}
+        message={message}
+        className={className}
+        disabled={disabled}
+        clearable={clearable}
+        hasValue={Boolean(field.text)}
+        onClear={() => { field.clear(); inputEl.current?.focus(); }}
+        onToggle={toggle}
+        open={open}
+        pickerLabel="Open calendar"
+        input={{
+          ...rest,
+          ...field.inputProps,
+          placeholder,
+          inputMode: 'text',
+          onKeyDown: (e) => {
+            if (e.key === 'ArrowDown' && e.altKey) { e.preventDefault(); toggle(); return; }
+            field.inputProps.onKeyDown(e);
+          },
+        }}
+      >
+        {popover}
+      </DateFieldShell>
     );
-  }
+  },
 );
 
 DatePicker.displayName = 'DatePicker';

@@ -4,14 +4,16 @@ import { Link } from 'react-router-dom';
 import api from '../api/client';
 import { useToast } from './Toast';
 import { useConfirm } from '../hooks/useConfirm';
-import { Button, Card, Input, Select } from './ui';
-import { formatDate, getErrorMessage } from '../lib/utils';
+import { Button, Card, DatePicker, Input, Select } from './ui';
+import { formatDate, getErrorMessage, toLocalDateInput, todayIso } from '../lib/utils';
 import { saveBlob } from '../lib/arrears';
 import { ASSET_NOTES_PLACEHOLDER, ASSET_NOTES_REQUIRED, normaliseVinLines, vinLinesError } from '../lib/vin';
 import { downloadElementPdf } from '../lib/pdfExport';
 import { A4_PRINT_WIDTH_PX, PRINT_INSET } from '../lib/printPage';
 import XpressPrintHeader from './print/XpressPrintHeader';
 import VinMatchWarning from './VinMatchWarning';
+import GuarantorsField from './clients/GuarantorsField';
+import { sameGuarantors } from '../lib/guarantors';
 import type {
   CommitmentColumn,
   CommitmentContractRef,
@@ -21,6 +23,7 @@ import type {
   CommitmentTotals,
   CommitmentView,
   ContractClosureStatus,
+  GuarantorRef,
   RepaymentFrequency,
 } from '../types';
 
@@ -53,7 +56,7 @@ const VIEW_COPY: Record<CommitmentView, { heading: string; blurb: string; file: 
   },
 };
 const closureText = (row: CommitmentRow) =>
-  `${row.closure?.label ?? 'Closed'}${row.closure?.closed_at ? ` ${formatDate(row.closure.closed_at)}` : ''}`;
+  `${row.closure?.label ?? 'Closed'} ${row.closure?.closed_at ? formatDate(row.closure.closed_at) : '— date not set'}`;
 const SANS = "ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
 
 const money = (n: number | null | undefined) =>
@@ -253,7 +256,7 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
     setClosingBusy(true);
     try {
       for (const a of answers) {
-        await api.post(`/commitment-schedules/contracts/${a.line_id}/close`, { status: a.status, notes: a.notes || null });
+        await api.post(`/commitment-schedules/contracts/${a.line_id}/close`, { status: a.status, notes: a.notes || null, ended_on: a.ended_on });
       }
       toast(answers.length === 1 ? 'Contract closed' : `${answers.length} contracts closed`, 'success');
       setClosing(null);
@@ -507,7 +510,7 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
                             <td className="py-2 pr-3 text-right tabular-nums whitespace-nowrap">{money(row.amount)}</td>
                             <td className="py-2 pr-3 whitespace-pre-line">{row.vin || '—'}</td>
                             <td className="py-2 pr-3">{row.ppsr_charge_number || '—'}</td>
-                            <td className="py-2 pr-3 whitespace-nowrap">{row.closure?.closed_at ? formatDate(row.closure.closed_at) : '—'}</td>
+                            <td className="py-2 pr-3 whitespace-nowrap">{row.closure?.closed_at ? formatDate(row.closure.closed_at) : <span className="font-semibold text-[var(--led-warning)]">Date not set</span>}</td>
                             <td className="py-2 pr-3 min-w-[180px]">
                               {row.closure?.notes || '—'}
                               {row.closure?.superseded_by && (
@@ -541,6 +544,8 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
       {editing && (
         <CommitmentLineModal
           base={base}
+          holderType={holderType}
+          holderId={holderId}
           row={editing.row}
           isOurs={editing.section === 'ours'}
           statuses={data?.closure_statuses}
@@ -713,7 +718,7 @@ const LABEL = 'block text-[11px] font-semibold text-muted-foreground uppercase t
 
 function initialForm(row: CommitmentRow | null): FormState {
   const s = (v: unknown) => (v == null ? '' : String(v));
-  if (!row) return { repayment_frequency: 'monthly', contract_status: 'running' };
+  if (!row) return { repayment_frequency: 'monthly', contract_status: 'running', ended_on: '' };
   return {
     lender_name: s(row.lender_name), identifier: s(row.contract_number), amount: s(row.amount), start_date: s(row.settled_date),
     term_months: s(row.term_months), end_date: s(row.end_date), balloon: s(row.balloon),
@@ -725,11 +730,15 @@ function initialForm(row: CommitmentRow | null): FormState {
     repayment_amount: s(row.edit.repayment_amount), repayment_frequency: row.edit.repayment_frequency || 'monthly',
     other_broker_name: s(row.edit.other_broker_name), notes: s(row.edit.notes),
     contract_status: row.closure?.status ?? 'running',
+    // The day it ended (paid off / sold / refinanced), editable.
+    ended_on: toLocalDateInput(row.closure?.closed_at),
   };
 }
 
-function CommitmentLineModal({ base, row, isOurs, statuses, onClose, onSaved }: {
+function CommitmentLineModal({ base, holderType, holderId, row, isOurs, statuses, onClose, onSaved }: {
   base: string;
+  holderType: CommitmentHolderType;
+  holderId: string;
   row: CommitmentRow | null;
   isOurs: boolean;
   statuses?: { value: ContractClosureStatus; label: string }[];
@@ -738,6 +747,7 @@ function CommitmentLineModal({ base, row, isOurs, statuses, onClose, onSaved }: 
 }) {
   const { toast } = useToast();
   const [form, setForm] = useState<FormState>(() => initialForm(row));
+  const [guarantors, setGuarantors] = useState<GuarantorRef[]>(() => row?.guarantors ?? []);
   const [saving, setSaving] = useState(false);
   // Active contracts already carrying the VIN/PPSR just entered (from the 409).
   const [conflicts, setConflicts] = useState<CommitmentContractRef[] | null>(null);
@@ -768,6 +778,12 @@ function CommitmentLineModal({ base, row, isOurs, statuses, onClose, onSaved }: 
       toast(ASSET_NOTES_REQUIRED, 'error');
       return;
     }
+    // Closing a running loan needs its date; an older closed one may stay "date not set".
+    const wasRunning = (initialForm(row).contract_status ?? 'running') === 'running';
+    if (form.contract_status && form.contract_status !== 'running' && wasRunning && !form.ended_on) {
+      toast('Choose the date the loan was paid off, sold or refinanced', 'error');
+      return;
+    }
     // Blank clears a field; numbers go as numbers.
     const body: Record<string, string | number | null> = {};
     for (const [k, v] of Object.entries(form)) {
@@ -775,7 +791,14 @@ function CommitmentLineModal({ base, row, isOurs, statuses, onClose, onSaved }: 
       body[k] = v.trim() === '' ? null : NUMERIC.has(k) ? Number(v) : v;
     }
     body.repayment_frequency = (form.repayment_frequency || 'monthly') as RepaymentFrequency;
-    const payload = { ...body, ...(answer ?? {}) };
+    // Only a date the desk changed is sent, so re-saving never restamps it.
+    if ((form.ended_on ?? '') === (initialForm(row).ended_on ?? '')) delete body.ended_on;
+    const payload = {
+      ...body,
+      // Only a changed list is sent, so re-saving never touches it.
+      ...(sameGuarantors(guarantors, row?.guarantors ?? []) ? {} : { guarantor_contact_ids: guarantors.map((g) => g.id) }),
+      ...(answer ?? {}),
+    };
     setSaving(true);
     try {
       const { data } = row
@@ -845,7 +868,9 @@ function CommitmentLineModal({ base, row, isOurs, statuses, onClose, onSaved }: 
                       )}
                     </>
                   ) : (
-                    <Input id={`cl-${f.key}`} type={f.type ?? 'text'} step={f.type === 'number' ? 'any' : undefined} min={f.type === 'number' ? 0 : undefined} value={form[f.key] ?? ''} onChange={(e) => set(f.key, e.target.value)} />
+                    f.type === 'date'
+                      ? <DatePicker id={`cl-${f.key}`} value={form[f.key] ?? ''} onChange={(v) => set(f.key, v)} />
+                      : <Input id={`cl-${f.key}`} type={f.type ?? 'text'} step={f.type === 'number' ? 'any' : undefined} min={f.type === 'number' ? 0 : undefined} value={form[f.key] ?? ''} onChange={(e) => set(f.key, e.target.value)} />
                   )}
                 </div>
               ))}
@@ -876,6 +901,30 @@ function CommitmentLineModal({ base, row, isOurs, statuses, onClose, onSaved }: 
                   {form.contract_status && form.contract_status !== 'running' && (
                     <p className="mt-1 text-[11.5px] text-muted-foreground">Left off the schedule totals and downloads; listed under Closed contracts.</p>
                   )}
+                </div>
+              )}
+              {group.title === 'Loan' && form.contract_status && form.contract_status !== 'running' && (
+                <div>
+                  <label className={LABEL} htmlFor="cl-ended-on">Date ended *</label>
+                  <DatePicker
+                    id="cl-ended-on"
+                    value={form.ended_on ?? ''}
+                    max={todayIso()}
+                    min={form.start_date || undefined}
+                    placeholder={row?.closure && !row.closure.closed_at ? 'Date not set' : 'DD/MM/YYYY'}
+                    onChange={(v) => set('ended_on', v)}
+                  />
+                </div>
+              )}
+              {group.title === 'Loan' && (
+                <div className="sm:col-span-2">
+                  <label className={LABEL} htmlFor="cl-guarantors">Guaranteed by</label>
+                  <GuarantorsField
+                    id="cl-guarantors"
+                    value={guarantors}
+                    excludeContactIds={holderType === 'contact' ? [holderId] : []}
+                    onChange={setGuarantors}
+                  />
                 </div>
               )}
             </div>
@@ -950,7 +999,13 @@ const DEFAULT_CLOSURE_STATUSES: { value: ContractClosureStatus; label: string }[
   { value: 'refinanced', label: 'Refinanced' },
 ];
 
-export interface ContractClosureAnswer { line_id: string; status: ContractClosureStatus; notes: string }
+export interface ContractClosureAnswer {
+  line_id: string;
+  status: ContractClosureStatus;
+  notes: string;
+  /** The day the contract ended (yyyy-MM-dd), picked by the desk. */
+  ended_on: string;
+}
 
 const holderHref = (c: CommitmentContractRef) =>
   c.holder_id ? (c.holder_type === 'organization' ? `/admin/companies/${c.holder_id}` : `/admin/contacts/${c.holder_id}`) : null;
@@ -974,13 +1029,15 @@ export function ContractClosureDialog({ mode, contracts, statuses, initialStatus
   onKeepBoth?: () => void;
 }) {
   const options = statuses?.length ? statuses : DEFAULT_CLOSURE_STATUSES;
-  const [answers, setAnswers] = useState<Record<string, { mark: boolean; status: ContractClosureStatus | ''; notes: string }>>(
-    () => Object.fromEntries(contracts.map((c) => [c.id, { mark: true, status: initialStatus ?? '', notes: '' }])),
+  type Answer = { mark: boolean; status: ContractClosureStatus | ''; notes: string; ended_on: string };
+  const [answers, setAnswers] = useState<Record<string, Answer>>(
+    () => Object.fromEntries(contracts.map((c) => [c.id, { mark: true, status: initialStatus ?? '', notes: '', ended_on: '' }])),
   );
-  const patch = (id: string, next: Partial<{ mark: boolean; status: ContractClosureStatus | ''; notes: string }>) =>
+  const patch = (id: string, next: Partial<Answer>) =>
     setAnswers((a) => ({ ...a, [id]: { ...a[id], ...next } }));
   const marked = contracts.filter((c) => answers[c.id]?.mark);
-  const ready = marked.length > 0 && marked.every((c) => answers[c.id].status);
+  // The day each one ended is the desk's to pick — never assumed to be today.
+  const ready = marked.length > 0 && marked.every((c) => answers[c.id].status && answers[c.id].ended_on);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onCancel(); };
@@ -990,7 +1047,12 @@ export function ContractClosureDialog({ mode, contracts, statuses, initialStatus
 
   const confirm = () => {
     if (!ready) return;
-    onConfirm(marked.map((c) => ({ line_id: c.id, status: answers[c.id].status as ContractClosureStatus, notes: answers[c.id].notes })));
+    onConfirm(marked.map((c) => ({
+      line_id: c.id,
+      status: answers[c.id].status as ContractClosureStatus,
+      notes: answers[c.id].notes,
+      ended_on: answers[c.id].ended_on,
+    })));
   };
 
   const heading = mode === 'close' ? 'Close this contract' : 'VIN / PPSR already on another contract';
@@ -1066,6 +1128,16 @@ export function ContractClosureDialog({ mode, contracts, statuses, initialStatus
                         </button>
                       ))}
                     </div>
+                    <div className="mt-2 max-w-[220px]">
+                      <DatePicker
+                        label="Date ended *"
+                        value={a.ended_on}
+                        max={todayIso()}
+                        min={c.settled_date || undefined}
+                        className="!h-9"
+                        onChange={(v) => patch(c.id, { ended_on: v })}
+                      />
+                    </div>
                     <textarea
                       aria-label="Notes"
                       placeholder="Notes — e.g. refinanced with CBA, payout letter on file"
@@ -1091,7 +1163,7 @@ export function ContractClosureDialog({ mode, contracts, statuses, initialStatus
           </Button>
         </div>
         {!ready && marked.length > 0 && (
-          <p className="mt-2 text-right text-[12px] text-muted-foreground">Choose paid off, sold or refinanced for each contract you're marking.</p>
+          <p className="mt-2 text-right text-[12px] text-muted-foreground">Choose paid off, sold or refinanced, and the date it ended, for each contract you're marking.</p>
         )}
       </div>
     </div>,

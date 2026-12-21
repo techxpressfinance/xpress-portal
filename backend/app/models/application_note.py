@@ -17,8 +17,10 @@ VALID_VISIBILITY = {"broker", "client", "referrer", "personal"}
 # client or referrer can ever see). The rest are staff-only working notes kept
 # per loan and pulled together across a client's loans by the notes-history
 # export. "scratchpad" is a single shared pad per loan, edited in place.
-NOTE_CATEGORIES = ("general", "compliance", "learning", "decline", "scratchpad")
-STAFF_ONLY_CATEGORIES = frozenset({"compliance", "learning", "decline", "scratchpad"})
+# "lender_qa" is a question a lender asked about the deal (``content``) and the
+# team's answer to it (``answer``); it is open until it has an answer.
+NOTE_CATEGORIES = ("general", "compliance", "lender_qa", "learning", "decline", "scratchpad")
+STAFF_ONLY_CATEGORIES = frozenset({"compliance", "lender_qa", "learning", "decline", "scratchpad"})
 
 
 class ApplicationNote(TenantScoped, Base):
@@ -43,6 +45,10 @@ class ApplicationNote(TenantScoped, Base):
     decline_reason_id: Mapped[Optional[str]] = mapped_column(
         String(36), ForeignKey("decline_reasons.id", ondelete="SET NULL"), nullable=True
     )
+    # Lender Q&A only: the team's answer to the lender's question, and who gave it.
+    answer: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    answered_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    answered_by_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
     # Stamped on edit. The scratchpad shows "last edited by" from these and uses
     # updated_at to refuse a save made over someone else's newer edit.
@@ -52,5 +58,8 @@ class ApplicationNote(TenantScoped, Base):
     application = relationship("LoanApplication", backref="application_notes")
     author = relationship("User", foreign_keys=[author_id])
     updated_by = relationship("User", foreign_keys=[updated_by_id])
+    answered_by = relationship("User", foreign_keys=[answered_by_id])
     lender_submission = relationship("LenderSubmission")
     decline_reason = relationship("DeclineReason")
+    # The contacts and entities this note has been shared with (see ApplicationNoteShare).
+    shares = relationship("ApplicationNoteShare", back_populates="note", cascade="all, delete-orphan")

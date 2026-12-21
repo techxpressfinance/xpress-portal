@@ -2,7 +2,7 @@ import { useState } from 'react';
 import api from '../../api/client';
 import { useToast } from '../Toast';
 import { useConfirm } from '../../hooks/useConfirm';
-import { Button, Card, Input, Select } from '../ui';
+import { Button, Card, Input, MonthPicker, Select } from '../ui';
 import { getErrorMessage } from '../../lib/utils';
 import { saveBlob } from '../../lib/arrears';
 import { downloadElementPdf } from '../../lib/pdfExport';
@@ -388,7 +388,7 @@ function ItemModal({ item: initial, isNew, onClose, onSave, onRemove, others }: 
               <Input label={spec.lender} {...text('lender')} />
               <MoneyInput label="Repayments per month" value={item.repayment} onChange={(n) => set({ repayment: n })} />
               <Input label="Interest rate (% p.a.)" type="number" min={0} step="0.01" {...numberField('interest_rate')} />
-              <Input label="Loan started" type="month" value={item.start_month ?? ''} onChange={(e) => set({ start_month: e.target.value || null })} />
+              <MonthPicker label="Loan started" value={item.start_month ?? ''} onChange={(v) => set({ start_month: v || null })} />
               <Input label="Term (years)" type="number" min={0} step="1" {...numberField('term_years')} />
               {spec.balloon && <MoneyInput label="Balloon (if any)" value={item.balloon} onChange={(n) => set({ balloon: n })} />}
             </div>

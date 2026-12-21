@@ -16,6 +16,7 @@ from app.models.user import User
 from app.schemas.lending_history import CommitmentLineCreate, CommitmentLineUpdate, ContractClosure, PreviousContractClosure
 from app.services import commitment_schedule as schedules
 from app.services import contract_registry as registry
+from app.services.lending_guarantors import set_guarantors
 from app.services.activity_log import log_activity
 from app.services.tenant_scope import get_tenant_id
 from app.services.vin import NOTES_REQUIRED_MESSAGE
@@ -46,7 +47,8 @@ def close_contract(
     """Mark a contract paid off / sold / refinanced. It leaves its holder's
     schedule totals and exports, and frees its VIN/PPSR for another contract."""
     entry = _get_contract(db, line_id, tenant_id)
-    registry.close(entry, data.status, data.notes, current_user.id)
+    _check_end_date(entry, data.ended_on, required=True)
+    registry.close(entry, data.status, data.notes, current_user.id, ended_on=data.ended_on)
     log_activity(db, current_user.id, "contract_closed", "lending_history_entry", entry.id,
                  {"status": data.status, "lender": entry.lender_name}, tenant_id=tenant_id)
     db.commit()
@@ -94,7 +96,8 @@ def _resolve_duplicates(
         })
     for line_id, closure in answered.items():
         other = by_id[line_id]
-        registry.close(other, closure.status, closure.notes, user_id, superseded_by_id=entry.id)
+        _check_end_date(other, closure.ended_on, required=True)
+        registry.close(other, closure.status, closure.notes, user_id, superseded_by_id=entry.id, ended_on=closure.ended_on)
         log_activity(db, user_id, "contract_closed", "lending_history_entry", other.id,
                      {"status": closure.status, "lender": other.lender_name, "superseded_by": entry.id},
                      tenant_id=tenant_id)
@@ -182,7 +185,8 @@ def add_other_commitment(
     _apply(entry, data.model_dump(exclude_unset=True, exclude=_NOT_FIELDS))
     db.add(entry)
     db.flush()
-    _set_status(db, entry, data.contract_status, current_user.id, tenant_id)
+    set_guarantors(db, entry, data.guarantor_contact_ids, tenant_id)
+    set_contract_status(db, entry, data.contract_status, data.ended_on, current_user.id, tenant_id)
     # A contract entered as already paid off / refinanced holds no VIN or PPSR
     # charge to clash over.
     if not entry.closure_status:
@@ -193,22 +197,40 @@ def add_other_commitment(
     return schedules.build(db, holder, tenant_id)
 
 
-_NOT_FIELDS = {"close_previous", "keep_duplicates", "contract_status"}
+_NOT_FIELDS = {"close_previous", "keep_duplicates", "contract_status", "ended_on", "guarantor_contact_ids"}
 
 
-def _set_status(db: Session, entry: LendingHistoryEntry, wanted: Optional[str], user_id: str, tenant_id: str) -> None:
-    """Running reopens a closed contract; paid off / sold / refinanced closes
-    it (or switches a closed one to that outcome, keeping its notes)."""
-    if wanted is None or wanted == (entry.closure_status or "running"):
-        return
-    if wanted == "running":
-        registry.reopen(entry)
+END_DATE_REQUIRED = "Choose the date the loan was paid off, sold or refinanced"
+
+
+def _check_end_date(entry: LendingHistoryEntry, day, required: bool = False) -> None:
+    """The desk picks the day a loan ended — it is never assumed to be today."""
+    if required and day is None:
+        raise HTTPException(status_code=400, detail=END_DATE_REQUIRED)
+    problem = registry.check_end_date(entry, day)
+    if problem:
+        raise HTTPException(status_code=400, detail=problem)
+
+
+def set_contract_status(db: Session, entry: LendingHistoryEntry, wanted: Optional[str], ended_on,
+                        user_id: str, tenant_id: str) -> None:
+    """Change where a contract stands and/or the day it ended, and log it.
+    Closing a running contract needs the day it ended; switching a closed one
+    between paid off / sold / refinanced keeps the day already chosen."""
+    closing = wanted not in (None, "running") and not entry.closure_status
+    _check_end_date(entry, ended_on, required=closing)
+    change = registry.set_status(entry, wanted, ended_on, user_id)
+    if change == "reopened":
         log_activity(db, user_id, "contract_reopened", "lending_history_entry", entry.id,
                      {"lender": entry.lender_name}, tenant_id=tenant_id)
-        return
-    registry.close(entry, wanted, entry.closure_notes, user_id, superseded_by_id=entry.superseded_by_id)
-    log_activity(db, user_id, "contract_closed", "lending_history_entry", entry.id,
-                 {"status": wanted, "lender": entry.lender_name}, tenant_id=tenant_id)
+    elif change == "closed":
+        log_activity(db, user_id, "contract_closed", "lending_history_entry", entry.id,
+                     {"status": entry.closure_status, "lender": entry.lender_name,
+                      "ended_on": entry.closed_at.date().isoformat() if entry.closed_at else None}, tenant_id=tenant_id)
+    elif change == "end_date":
+        log_activity(db, user_id, "contract_end_date_changed", "lending_history_entry", entry.id,
+                     {"lender": entry.lender_name, "ended_on": ended_on.isoformat()}, tenant_id=tenant_id)
+
 
 
 def _get_line(db: Session, holder, line_id: str, tenant_id: str) -> LendingHistoryEntry:
@@ -236,7 +258,8 @@ def update_line(
     entry = _get_line(db, holder, line_id, tenant_id)
     before = registry.identifiers(entry)
     _apply(entry, data.model_dump(exclude_unset=True, exclude=_NOT_FIELDS))
-    _set_status(db, entry, data.contract_status, current_user.id, tenant_id)
+    set_guarantors(db, entry, data.guarantor_contact_ids, tenant_id)
+    set_contract_status(db, entry, data.contract_status, data.ended_on, current_user.id, tenant_id)
     if not entry.closure_status:
         _resolve_duplicates(db, entry, before, data.close_previous, data.keep_duplicates, current_user.id, tenant_id)
     db.commit()

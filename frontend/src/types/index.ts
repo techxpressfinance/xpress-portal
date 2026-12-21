@@ -601,19 +601,55 @@ export interface ApplicationNote {
   content: string;
   visibility: NoteVisibility[];
   category: NoteCategory;
-  // Decline notes only
+  // Decline and Lender Q&A notes: the lender it is about
   lender_submission_id: string | null;
   lender_name: string | null;
+  // Decline notes only
   decline_reason_id: string | null;
   decline_reason: string | null;
+  // Lender Q&A only: `content` is the lender's question, this is the team's answer
+  answer?: string | null;
+  answered_at?: string | null;
+  answered_by_name?: string | null;
+  /** Related contacts/entities this note has been shared onto (staff-only). */
+  shared_with?: NoteShare[];
   created_at: string;
   updated_at: string | null;
   updated_by_name: string | null;
 }
 
+export interface NoteShare {
+  type: 'contact' | 'organization';
+  id: string;
+  name: string;
+  /** How the record relates to the loan, e.g. "Trustee (company)". */
+  relationship: string | null;
+  shared_by_name: string | null;
+  shared_at: string | null;
+}
+
+export type NoteShareGroup = 'borrower' | 'trust' | 'guarantors' | 'individuals';
+
+/** A contact or entity related to a loan that its notes can be shared with. */
+export interface NoteShareTarget {
+  type: 'contact' | 'organization';
+  id: string;
+  name: string;
+  group: NoteShareGroup;
+  relationship: string;
+}
+
+/** A loan note shared onto a contact's or entity's page. */
+export interface SharedLoanNote extends ApplicationNote {
+  relationship: string | null;
+  shared_at: string;
+  shared_by_name: string | null;
+  loan: { id: string; ref: string; loan_type: LoanType; status: ApplicationStatus; name: string | null };
+}
+
 /** general = Deal Notes (the only kind clients/referrers can see); the rest are
  *  staff-only and feed the client notes-history export. */
-export type NoteCategory = 'general' | 'compliance' | 'learning' | 'decline' | 'scratchpad';
+export type NoteCategory = 'general' | 'compliance' | 'lender_qa' | 'learning' | 'decline' | 'scratchpad';
 
 export interface Scratchpad {
   content: string;
@@ -657,6 +693,8 @@ export interface NotesHistoryLoan {
   brokers: string[];
   /** The subject's part in this loan, e.g. "Main applicant", "ABC Pty Ltd — borrower". */
   roles: string[];
+  /** Not a party to this loan: only notes shared with the subject are included. */
+  shared_only?: boolean;
   notes: ApplicationNote[];
   submissions: NotesHistorySubmission[];
 }
@@ -665,8 +703,6 @@ export interface NotesHistory {
   subject: { type: 'contact' | 'organization'; id: string; name: string };
   generated_at: string;
   generated_by: string;
-  /** Loans left out because another broker is handling them (brokers only). */
-  hidden_count: number;
   loans: NotesHistoryLoan[];
   decline_reasons: { id: string; label: string; is_active: boolean }[];
 }
@@ -1822,8 +1858,8 @@ export interface LendingHistoryEntry {
   repayment_frequency: RepaymentFrequency | null;
   start_date: string | null;
   identifier: string | null;
-  guaranteed_by_contact_id: string | null;
-  guaranteed_by_name: string | null;
+  /** The people guaranteeing it (several allowed). */
+  guarantors: GuarantorRef[];
   notes: string | null;
   /** Paid off / sold / refinanced — set from either this table or the
    *  commitment schedule. null = still running. */
@@ -2489,6 +2525,8 @@ export interface CommitmentClosure {
 
 export interface CommitmentRow {
   id: string;
+  /** Who guarantees the loan — on screen only, never printed. */
+  guarantors: GuarantorRef[];
   application_id: string | null;
   sr: number;
   settled_date: string | null;
@@ -3042,4 +3080,96 @@ export interface EntityNote {
   updated_by_name: string | null;
   /** The author or an admin; anyone on the team may pin. */
   can_edit: boolean;
+}
+
+
+// ── Org charts (backend: services/org_chart.py) ──────────────────────
+
+export interface GuarantorRef { id: string; name: string }
+
+export interface OrgChartFlag { tone: 'warn' | 'info'; text: string }
+
+/** One box on a structure chart: a person, an entity, or a name-only party
+ *  (a trust beneficiary class, a settlor with no record). */
+export interface OrgChartNode {
+  key: string;
+  kind: 'person' | 'entity' | 'name';
+  record_type: 'contact' | 'organization' | null;
+  record_id: string | null;
+  name: string;
+  /** How it relates to its parent: Borrower, Director, Trustee, Signatory... */
+  roles: string[];
+  entity_type?: string | null;
+  detail: string | null;
+  /** A party to this loan (signs it), not just on the entity's record. */
+  on_loan: boolean;
+  flags: OrgChartFlag[];
+  children: OrgChartNode[];
+}
+
+export interface ApplicationStructure {
+  loan: {
+    id: string;
+    amount: number | null;
+    loan_type: string;
+    lender_name: string | null;
+    status: ApplicationStatus;
+    status_label: string;
+    settled_at: string | null;
+    term_months: number | null;
+  };
+  borrower: OrgChartNode;
+  guarantors: OrgChartNode[];
+  counts: { guarantors: number; unsigned: number };
+}
+
+export type ExposureBucket = 'active' | 'pipeline' | 'closed';
+
+export interface ExposureLoan {
+  key: string;
+  application_id: string | null;
+  line_id: string | null;
+  /** Arranged by us (from an application or our schedule line). */
+  ours: boolean;
+  /** How the person stands on it: Personal guarantor, Signs for X, Director... */
+  capacity: string;
+  /** A guarantee (personal or signing for a guarantor), not just a party. */
+  guaranteed: boolean;
+  via_organization_id: string | null;
+  bucket: ExposureBucket;
+  status_label: string;
+  lender_name: string | null;
+  amount: number | null;
+  start_date: string | null;
+  end_date: string | null;
+  term_months: number | null;
+  closure: string | null;
+  closed_on: string | null;
+  no_end_date: boolean;
+  borrower_name: string;
+}
+
+/** A borrower (entity or person) under a person's exposure chart. */
+export interface ExposureGroup {
+  key: string;
+  record_type: 'organization' | 'contact' | null;
+  record_id: string | null;
+  name: string;
+  entity_type: string | null;
+  detail: string | null;
+  /** How the person is linked to it (Director, Trustee, Signs its guarantees...). */
+  links: string[];
+  loans: ExposureLoan[];
+  active_guaranteed: number;
+}
+
+export interface GuaranteeExposure {
+  person: { id: string; name: string };
+  groups: ExposureGroup[];
+  totals: { active_guaranteed: number; active_guaranteed_count: number; entities: number };
+}
+
+export interface EntityGuarantors {
+  entity: { id: string; name: string; detail: string; entity_type: string | null };
+  people: { person: { id: string; name: string }; loans: ExposureLoan[] }[];
 }

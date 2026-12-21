@@ -10,6 +10,8 @@ import TrustStructureSection from '../../components/TrustStructureSection';
 import ArrearsSection from '../../components/arrears/ArrearsSection';
 import CommitmentScheduleSection from '../../components/CommitmentScheduleSection';
 import NotesHistoryModal from '../../components/notes/NotesHistoryModal';
+import SharedLoanNotes from '../../components/notes/SharedLoanNotes';
+import EntityGuarantorsChart from '../../components/orgchart/EntityGuarantorsChart';
 import ReferrerHistory from '../../components/ReferrerHistory';
 import { ClawbackHistory } from '../../components/ClawbacksPanel';
 import AbnHistory from '../../components/AbnHistory';
@@ -686,6 +688,8 @@ export default function CompanyDetail() {
 
       <EntityNotes organizationId={company.id} onLoanNotes={() => setShowNotesHistory(true)} />
 
+      <SharedLoanNotes key={company.id} subjectType="organization" subjectId={company.id} />
+
       {isTrust && (
         <TrustStructureSection
           organizationId={company.id}
@@ -791,6 +795,8 @@ export default function CompanyDetail() {
 
       <ClawbackHistory key={`cb-${company.id}`} organizationId={company.id} />
       <CommitmentScheduleSection key={`cs-${company.id}`} holderType="organization" holderId={company.id} />
+      {/* Who guarantees this entity's loans (or signs for it as a guarantor). */}
+      <EntityGuarantorsChart key={`eg-${company.id}`} organizationId={company.id} />
       <ArrearsSection organization={{ id: company.id, name: company.name }} />
 
       {editing && (
