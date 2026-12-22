@@ -69,7 +69,8 @@ export default function ContactLendingHistory({ contact, onAdd, onNotes, onEditL
               {row.loan.repayment_amount != null && <p>Repayment: {money(row.loan.repayment_amount)} {row.loan.repayment_frequency || ''}</p>}
               {row.loan.balloon != null && <p>Balloon: {money(row.loan.balloon)}</p>}
               {row.loan.other_broker_name && <p>Broker: {row.loan.other_broker_name}</p>}
-              {row.loan.guarantors.length > 0 && <p>Guaranteed by: {row.loan.guarantors.map(g => g.name).join(', ')}</p>}
+              {/* Absent when the API is still on a release before guarantor lists. */}
+              {!!row.loan.guarantors?.length && <p>Guaranteed by: {row.loan.guarantors.map(g => g.name).join(', ')}</p>}
               {row.loan.notes && <p className="whitespace-pre-wrap max-w-xs">{row.loan.notes}</p>}
             </div>}
             {row.application?.business_name && <p className="text-xs text-muted-foreground mt-1">{row.application.business_name}</p>}
