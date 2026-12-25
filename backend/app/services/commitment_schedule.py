@@ -6,7 +6,9 @@ two sections in the same columns:
   ours  — loans we arranged, under the tenant's own name. A line is created
           from each settled deal the first time the schedule is drawn
           (`sync_our_loans`), prefilled from the deal and its lender pricing,
-          and the desk's to correct from then on.
+          and the desk's to correct from then on. Loans we arranged before the
+          portal are here too, marked `arranged_by_us` (services/
+          loan_sheet_import.py, or the line form).
   other — commitments held elsewhere, keyed in by the desk. Who arranged them
           is never printed: the schedule does not distinguish our competitors
           from the lenders' own direct business.
@@ -102,7 +104,7 @@ EDITABLE_FIELDS = (
     "interest_rate", "term_months", "end_date", "asset_description", "vin", "serial_numbers", "identifier_notes",
     "ppsr_charge_number", "ppsr_change_number", "ppsr_organisation_identifier",
     "asset_price_ex_gst", "gst_claimed", "tax_invoice_date", "identifier", "brokerage_amount",
-    "notes", "other_broker_name",
+    "notes", "other_broker_name", "arranged_by_us",
 )
 
 
@@ -295,6 +297,7 @@ def _row(entry: LendingHistoryEntry, sr: int) -> dict:
     return {
         "id": entry.id,
         "application_id": entry.application_id,
+        "ours": entry.is_ours,
         "sr": sr,
         "settled_date": entry.start_date,
         "lender_name": entry.lender_name,
@@ -356,8 +359,8 @@ def build(db: Session, holder, tenant_id: str) -> dict:
     # leave the sections, totals and exports, and list separately on screen.
     active = [e for e in entries if not e.closure_status]
     closed_entries = [e for e in entries if e.closure_status]
-    ours = [e for e in active if e.application_id]
-    other = [e for e in active if not e.application_id]
+    ours = [e for e in active if e.is_ours]
+    other = [e for e in active if not e.is_ours]
     duplicates = registry.duplicate_index(db, tenant_id)
     sections = []
     # The split is the point of the schedule: what we arranged against what
@@ -396,8 +399,8 @@ def build(db: Session, holder, tenant_id: str) -> dict:
     # In settled order like the live sections, split the same way, for downloads.
     closed_sections = []
     for key, title, group in (
-        ("ours", f"Paid off — loans by {arranger}", [e for e in closed_entries if e.application_id]),
-        ("other", "Paid off — loans by other brokers / direct", [e for e in closed_entries if not e.application_id]),
+        ("ours", f"Paid off — loans by {arranger}", [e for e in closed_entries if e.is_ours]),
+        ("other", "Paid off — loans by other brokers / direct", [e for e in closed_entries if not e.is_ours]),
     ):
         rows = [closed_row(e, i + 1) for i, e in enumerate(group)]
         closed_sections.append({"key": key, "title": title, "rows": rows, "totals": _totals(rows)})

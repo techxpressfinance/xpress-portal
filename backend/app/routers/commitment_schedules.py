@@ -4,24 +4,34 @@ import re
 import uuid
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.encoders import jsonable_encoder
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.middleware.auth import require_role
+from app.middleware.rate_limit import RateLimiter
 from app.models.contact import Contact
 from app.models.lending_history_entry import LendingHistoryEntry, RepaymentFrequency
 from app.models.user import User
-from app.schemas.lending_history import CommitmentLineCreate, CommitmentLineUpdate, ContractClosure, PreviousContractClosure
+from app.schemas.lending_history import (
+    CommitmentLineCreate,
+    CommitmentLineUpdate,
+    ContractClosure,
+    LoanSheetImport,
+    PreviousContractClosure,
+)
 from app.services import commitment_schedule as schedules
 from app.services import contract_registry as registry
+from app.services import loan_sheet_import
 from app.services.lending_guarantors import set_guarantors
 from app.services.activity_log import log_activity
 from app.services.tenant_scope import get_tenant_id
+from app.services.upload_validation import safe_filename
 from app.services.vin import NOTES_REQUIRED_MESSAGE
 
 router = APIRouter(prefix="/api/commitment-schedules", tags=["commitment-schedules"])
+import_preview_limiter = RateLimiter(max_requests=30, window_seconds=60)
 
 
 # ── Contracts (tenant-wide, any holder) ──────────────────────────────
@@ -153,7 +163,7 @@ def _apply(entry: LendingHistoryEntry, payload: dict) -> None:
             continue
         if isinstance(value, str):
             value = value.strip() or None
-        if key in ("lender_name", "amount") and value is None:
+        if key in ("lender_name", "amount", "arranged_by_us") and value is None:
             continue
         setattr(entry, key, value)
     # A term and settled date with no end date work it out.
@@ -173,8 +183,26 @@ def add_other_commitment(
     current_user: User = Depends(require_role("admin", "broker")),
     tenant_id: str = Depends(get_tenant_id),
 ):
-    """A commitment held elsewhere. Our own loans come from settled deals."""
+    """A commitment held elsewhere, or a loan we arranged before the portal
+    (`arranged_by_us`). Our portal loans come from settled deals."""
     holder = schedules.get_holder(db, holder_type, holder_id, tenant_id)
+    entry = _new_line(db, holder, data, current_user.id, tenant_id)
+    # A contract entered as already paid off / refinanced holds no VIN or PPSR
+    # charge to clash over.
+    if not entry.closure_status:
+        _resolve_duplicates(db, entry, (set(), None), data.close_previous, data.keep_duplicates, current_user.id, tenant_id)
+    log_activity(db, current_user.id, "commitment_added", holder_type, holder.id,
+                 {"lender": entry.lender_name, "amount": entry.amount}, tenant_id=tenant_id)
+    db.commit()
+    return schedules.build(db, holder, tenant_id)
+
+
+_NOT_FIELDS = {"close_previous", "keep_duplicates", "contract_status", "ended_on", "guarantor_contact_ids", "key"}
+
+
+def _new_line(db: Session, holder, data: CommitmentLineCreate, user_id: str, tenant_id: str) -> LendingHistoryEntry:
+    """Add one line to the holder's schedule. Duplicate VIN/PPSR checks are the
+    caller's."""
     entry = LendingHistoryEntry(
         id=str(uuid.uuid4()),
         tenant_id=tenant_id,
@@ -186,18 +214,86 @@ def add_other_commitment(
     db.add(entry)
     db.flush()
     set_guarantors(db, entry, data.guarantor_contact_ids, tenant_id)
-    set_contract_status(db, entry, data.contract_status, data.ended_on, current_user.id, tenant_id)
-    # A contract entered as already paid off / refinanced holds no VIN or PPSR
-    # charge to clash over.
-    if not entry.closure_status:
-        _resolve_duplicates(db, entry, (set(), None), data.close_previous, data.keep_duplicates, current_user.id, tenant_id)
-    log_activity(db, current_user.id, "commitment_added", holder_type, holder.id,
-                 {"lender": entry.lender_name, "amount": entry.amount}, tenant_id=tenant_id)
+    set_contract_status(db, entry, data.contract_status, data.ended_on, user_id, tenant_id)
+    db.flush()  # sessions don't autoflush: the duplicate check must see a closure
+    return entry
+
+
+# ── Import from the desk's loan spreadsheets ─────────────────────────
+
+@router.post("/{holder_type}/{holder_id}/import/preview")
+def preview_loan_sheet(
+    request: Request,
+    holder_type: str,
+    holder_id: str,
+    file: UploadFile,
+    db: Session = Depends(get_db),
+    _current_user: User = Depends(require_role("admin", "broker")),
+    tenant_id: str = Depends(get_tenant_id),
+):
+    """Read a loan spreadsheet and return what would be imported, tab by tab,
+    with anything the desk should check. Saves nothing — not even the file."""
+    import_preview_limiter.check(request)
+    holder = schedules.get_holder(db, holder_type, holder_id, tenant_id)
+    name = safe_filename(file.filename or "")
+    if not name.lower().endswith(".xlsx"):
+        raise HTTPException(status_code=400, detail="Choose an Excel workbook (.xlsx). Save older .xls files as .xlsx first")
+    content = file.file.read(loan_sheet_import.MAX_FILE_BYTES + 1)
+    try:
+        sheets = loan_sheet_import.read_workbook(content, name)
+    except loan_sheet_import.LoanSheetError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not any(s["loans"] for s in sheets):
+        raise HTTPException(status_code=400, detail="No loans found. The sheet needs a heading row with at least the lender and the amount financed")
+    return {
+        "file_name": name,
+        "holder": {"type": holder_type, "id": holder.id, "name": schedules.holder_name(holder)},
+        "sheets": loan_sheet_import.annotate(db, sheets, holder, tenant_id),
+    }
+
+
+@router.post("/{holder_type}/{holder_id}/import", status_code=status.HTTP_201_CREATED)
+def import_loan_sheet(
+    holder_type: str,
+    holder_id: str,
+    data: LoanSheetImport,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role("admin", "broker")),
+    tenant_id: str = Depends(get_tenant_id),
+):
+    """Add the loans the desk ticked, all of them or none. Problems come back
+    together, each against its loan's key."""
+    holder = schedules.get_holder(db, holder_type, holder_id, tenant_id)
+    problems: list[dict] = []
+    added: list[tuple[str, bool, LendingHistoryEntry]] = []
+    for line in data.loans:
+        try:
+            added.append((line.key, line.keep_duplicates, _new_line(db, holder, line, current_user.id, tenant_id)))
+        except HTTPException as exc:
+            problems.append({"key": line.key, "message": str(exc.detail)})
+    if not problems:
+        # One live contract per VIN / PPSR charge, against the portal and within
+        # the sheet — unless the desk chose to keep both on either of the loans.
+        kept = {entry.id for _, keep, entry in added if keep}
+        shared = registry.duplicate_index(db, tenant_id)
+        for key, _, entry in added:
+            clashes = [(o, m) for o, m in shared.get(entry.id, []) if entry.id not in kept and o.id not in kept]
+            if clashes:
+                problems.append({"key": key, "message": "; ".join(
+                    f"{', '.join(m)} is also on {registry.holder_label(o)}'s running {o.lender_name} loan"
+                    + (f" ({o.identifier})" if o.identifier else "") for o, m in clashes), "duplicate": True})
+    if problems:
+        db.rollback()
+        raise HTTPException(status_code=409, detail={
+            "code": "import_problems",
+            "message": f"Nothing was saved — {len(problems)} loan{'s need' if len(problems) != 1 else ' needs'} attention.",
+            "problems": problems,
+        })
+    log_activity(db, current_user.id, "loans_imported", holder_type, holder.id,
+                 {"file": data.file_name, "count": len(added), "amount": round(sum(e.amount for _, _, e in added), 2)},
+                 tenant_id=tenant_id)
     db.commit()
-    return schedules.build(db, holder, tenant_id)
-
-
-_NOT_FIELDS = {"close_previous", "keep_duplicates", "contract_status", "ended_on", "guarantor_contact_ids"}
+    return {"imported": len(added), "schedule": schedules.build(db, holder, tenant_id)}
 
 
 END_DATE_REQUIRED = "Choose the date the loan was paid off, sold or refinanced"

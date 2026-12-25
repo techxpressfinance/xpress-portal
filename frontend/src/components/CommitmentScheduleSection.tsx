@@ -13,6 +13,7 @@ import { A4_PRINT_WIDTH_PX, PRINT_INSET } from '../lib/printPage';
 import XpressPrintHeader from './print/XpressPrintHeader';
 import VinMatchWarning from './VinMatchWarning';
 import GuarantorsField from './clients/GuarantorsField';
+import LoanSheetImportModal from './LoanSheetImportModal';
 import { sameGuarantors } from '../lib/guarantors';
 import type {
   CommitmentColumn,
@@ -117,6 +118,7 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
   // Closing contracts outside the edit form: resolving a flagged duplicate, or by hand.
   const [closing, setClosing] = useState<{ mode: 'resolve' | 'close'; contracts: CommitmentContractRef[]; status?: ContractClosureStatus } | null>(null);
   const [closingBusy, setClosingBusy] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [showClosed, setShowClosed] = useState(false);
   const pickerRef = useRef<HTMLDivElement>(null);
   const pickerMenuRef = useRef<HTMLDivElement>(null);
@@ -249,7 +251,7 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
   const asRef = (row: CommitmentRow): CommitmentContractRef => ({
     id: row.id, holder_type: holderType, holder_id: holderId, holder_name: data?.holder.name ?? '',
     lender_name: row.lender_name, contract_number: row.contract_number, settled_date: row.settled_date,
-    amount: row.amount, ours: !!row.application_id, matched: [],
+    amount: row.amount, ours: row.ours, matched: [],
   });
 
   const closeContracts = async (answers: ContractClosureAnswer[]) => {
@@ -384,6 +386,7 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
               />
               Include paid-off loans{data?.closed.length ? ` (${data.closed.length})` : ''}
             </label>
+            <Button size="sm" variant="secondary" onClick={() => setImporting(true)} disabled={!data}>Import from Excel</Button>
             <Button size="sm" onClick={download} loading={downloading} disabled={!data}>Download</Button>
           </div>
         </div>
@@ -402,7 +405,7 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
                 </div>
                 {!section.rows.length ? (
                   <p className="py-3 text-sm text-muted-foreground">
-                    {section.key === 'ours' ? 'No settled loans with us yet.' : 'None recorded.'}
+                    {section.key === 'ours' ? 'No loans with us yet.' : 'None recorded.'}
                   </p>
                 ) : (
                   <div className="overflow-x-auto">
@@ -446,7 +449,8 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
                                 onChange={(next) => { if (next !== 'running') setClosing({ mode: 'close', contracts: [asRef(row)], status: next }); }}
                               />
                               <Button variant="ghost" size="sm" onClick={() => setEditing({ row, section: section.key })}>Edit</Button>
-                              {section.key === 'other' && (
+                              {/* A loan from a settled deal would only come back. */}
+                              {!row.application_id && (
                                 <Button variant="ghost" size="sm" onClick={() => removeLine(row)}>Remove</Button>
                               )}
                             </td>
@@ -492,7 +496,7 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
                         ['ours', `With ${data.arranger}`],
                         ['other', 'Other brokers / direct'],
                       ] as const).map(([key, heading]) => {
-                        const rows = data.closed.filter((r) => (key === 'ours') === Boolean(r.application_id));
+                        const rows = data.closed.filter((r) => (key === 'ours') === r.ours);
                         if (!rows.length) return null;
                         return (
                       <tbody key={key}>
@@ -547,10 +551,24 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
           holderType={holderType}
           holderId={holderId}
           row={editing.row}
-          isOurs={editing.section === 'ours'}
           statuses={data?.closure_statuses}
           onClose={() => setEditing(null)}
           onSaved={(next) => { setData(next); setEditing(null); onChanged?.(); }}
+        />
+      )}
+      {importing && data && (
+        <LoanSheetImportModal
+          base={base}
+          holderType={holderType}
+          holderId={holderId}
+          holderName={data.holder.name}
+          onClose={() => setImporting(false)}
+          onImported={(next, count) => {
+            setData(next);
+            setImporting(false);
+            toast(`${count} loan${count === 1 ? '' : 's'} imported`, 'success');
+            onChanged?.();
+          }}
         />
       )}
       {closing && (
@@ -735,12 +753,11 @@ function initialForm(row: CommitmentRow | null): FormState {
   };
 }
 
-function CommitmentLineModal({ base, holderType, holderId, row, isOurs, statuses, onClose, onSaved }: {
+function CommitmentLineModal({ base, holderType, holderId, row, statuses, onClose, onSaved }: {
   base: string;
   holderType: CommitmentHolderType;
   holderId: string;
   row: CommitmentRow | null;
-  isOurs: boolean;
   statuses?: { value: ContractClosureStatus; label: string }[];
   onClose: () => void;
   onSaved: (schedule: CommitmentSchedule) => void;
@@ -748,6 +765,9 @@ function CommitmentLineModal({ base, holderType, holderId, row, isOurs, statuses
   const { toast } = useToast();
   const [form, setForm] = useState<FormState>(() => initialForm(row));
   const [guarantors, setGuarantors] = useState<GuarantorRef[]>(() => row?.guarantors ?? []);
+  // Ours through its settled deal, or because the desk says we arranged it.
+  const fromDeal = !!row?.application_id;
+  const [isOurs, setIsOurs] = useState(() => row?.ours ?? false);
   const [saving, setSaving] = useState(false);
   // Active contracts already carrying the VIN/PPSR just entered (from the 409).
   const [conflicts, setConflicts] = useState<CommitmentContractRef[] | null>(null);
@@ -796,6 +816,7 @@ function CommitmentLineModal({ base, holderType, holderId, row, isOurs, statuses
     const payload = {
       ...body,
       // Only a changed list is sent, so re-saving never touches it.
+      ...(fromDeal ? {} : { arranged_by_us: isOurs }),
       ...(sameGuarantors(guarantors, row?.guarantors ?? []) ? {} : { guarantor_contact_ids: guarantors.map((g) => g.id) }),
       ...(answer ?? {}),
     };
@@ -833,10 +854,18 @@ function CommitmentLineModal({ base, holderType, holderId, row, isOurs, statuses
           {row ? (isOurs ? 'Loan we arranged' : 'Edit commitment') : 'Add commitment'}
         </h3>
         <p className="text-[12.5px] text-muted-foreground mt-0.5 mb-4">
-          {isOurs
+          {fromDeal
             ? 'Filled in from the settled deal — correct anything the lender\'s documents say differently.'
-            : 'A loan held elsewhere. Who arranged it stays internal and never prints.'}
+            : isOurs
+              ? 'A loan we arranged that has no application in the portal.'
+              : 'A loan held elsewhere. Who arranged it stays internal and never prints.'}
         </p>
+        {!fromDeal && (
+          <label className="mb-4 flex items-center gap-2 text-[13px] cursor-pointer">
+            <input type="checkbox" checked={isOurs} onChange={(e) => setIsOurs(e.target.checked)} className="h-3.5 w-3.5 accent-[var(--led-ink)]" />
+            We arranged this loan
+          </label>
+        )}
         {FIELD_GROUPS.map((group) => (
           <fieldset key={group.title} className="mb-4">
             <legend className="text-[12px] font-semibold text-foreground mb-2">{group.title}</legend>

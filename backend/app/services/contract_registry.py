@@ -73,7 +73,7 @@ def describe(entry: LendingHistoryEntry, matched: Optional[list[str]] = None) ->
         "contract_number": entry.identifier,
         "settled_date": entry.start_date,
         "amount": entry.amount,
-        "ours": bool(entry.application_id),
+        "ours": entry.is_ours,
         "matched": matched or [],
     }
 

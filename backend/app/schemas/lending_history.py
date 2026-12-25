@@ -67,6 +67,7 @@ class LendingHistoryEntryOut(BaseModel):
     identifier: Optional[str]
     guarantors: list[GuarantorRef] = []
     notes: Optional[str]
+    arranged_by_us: bool = False
     # None = running; otherwise how the contract ended (see ContractClosure).
     closure_status: Optional[str] = None
     closed_at: Optional[datetime] = None
@@ -121,6 +122,9 @@ class CommitmentLineUpdate(BaseModel):
     notes: Optional[str] = None
     # Internal only — never printed on the schedule.
     other_broker_name: Optional[str] = Field(default=None, max_length=200)
+    # We arranged it although no portal application stands behind it. A line
+    # made from a settled deal is ours either way.
+    arranged_by_us: Optional[bool] = None
     # Who guarantees the loan: the full new list (omitted = unchanged).
     guarantor_contact_ids: Optional[list[str]] = Field(default=None, max_length=20)
     # Answers to the duplicate VIN/PPSR warning (see services/contract_registry.py):
@@ -153,3 +157,15 @@ class CommitmentLineUpdate(BaseModel):
 class CommitmentLineCreate(CommitmentLineUpdate):
     lender_name: str = Field(min_length=1, max_length=200)
     amount: float = Field(ge=0)
+
+
+class LoanSheetLine(CommitmentLineCreate):
+    """One loan from an imported sheet, as the desk left it in the preview."""
+
+    # Names the loan in the preview, so a problem can be shown against it.
+    key: str = Field(min_length=1, max_length=40)
+
+
+class LoanSheetImport(BaseModel):
+    file_name: Optional[str] = Field(default=None, max_length=300)
+    loans: list[LoanSheetLine] = Field(min_length=1, max_length=500)
