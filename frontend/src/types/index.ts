@@ -1861,6 +1861,8 @@ export interface LendingHistoryEntry {
   /** The people guaranteeing it (several allowed). */
   guarantors: GuarantorRef[];
   notes: string | null;
+  /** We arranged it, before the portal (no application behind it). */
+  arranged_by_us?: boolean;
   /** Paid off / sold / refinanced — set from either this table or the
    *  commitment schedule. null = still running. */
   closure_status: ContractClosureStatus | null;
@@ -2528,6 +2530,8 @@ export interface CommitmentRow {
   /** Who guarantees the loan — on screen only, never printed. */
   guarantors: GuarantorRef[];
   application_id: string | null;
+  /** We arranged it: from a settled application, or marked so by the desk. */
+  ours: boolean;
   sr: number;
   settled_date: string | null;
   lender_name: string;
@@ -2597,6 +2601,52 @@ export interface CommitmentSchedule {
   closed_sections: { key: 'ours' | 'other'; title: string; rows: CommitmentRow[]; totals: CommitmentTotals }[];
   closure_statuses: { value: ContractClosureStatus; label: string }[];
   totals: CommitmentTotals;
+}
+
+/** One loan read from an uploaded loan sheet, before the desk confirms it. */
+export interface LoanSheetLoan {
+  key: string;
+  /** Its (first) row in the spreadsheet. */
+  row: number;
+  /** Starts ticked — false for loans already in the portal and PPSR-only rows. */
+  include: boolean;
+  lender_name: string;
+  identifier: string | null;
+  amount: number | null;
+  repayment_amount: number | null;
+  term_months: number | null;
+  balloon: number | null;
+  interest_rate: number | null;
+  brokerage_amount: number | null;
+  start_date: string | null;
+  end_date: string | null;
+  tax_invoice_date: string | null;
+  asset_description: string | null;
+  vin: string | null;
+  serial_numbers: string | null;
+  identifier_notes: string | null;
+  ppsr_charge_number: string | null;
+  ppsr_change_number: string | null;
+  ppsr_organisation_identifier: string | null;
+  asset_price_ex_gst: number | null;
+  gst_claimed: number | null;
+  notes: string | null;
+  arranged_by_us: boolean;
+  /** Why it was read as ours or not, e.g. "has brokerage". */
+  arranged_reason: string;
+  /** Listed under a "closed" / "written off" heading: the desk says how it ended. */
+  listed_closed: boolean;
+  guarantors: GuarantorRef[];
+  /** What to check; `value` is a suggested replacement for `field`. */
+  issues: { text: string; field: string | null; value: string | null }[];
+  /** Loans already in the portal that look like this one. */
+  existing: { holder_name: string; lender_name: string; contract_number: string | null; amount: number; why: string; closed: boolean }[];
+}
+
+export interface LoanSheetPreview {
+  file_name: string;
+  holder: { type: CommitmentHolderType; id: string; name: string };
+  sheets: { name: string; loans: LoanSheetLoan[] }[];
 }
 
 // ── Private commission ledger (owner-controlled; see backend services/ledger.py) ──

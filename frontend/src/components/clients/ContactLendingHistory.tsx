@@ -20,7 +20,7 @@ type Props = {
 const money = (amount: number) => `$${amount.toLocaleString('en-AU')}`;
 const selectClass = 'rounded-lg border border-border bg-background px-3 py-2 text-sm';
 const LOAN_STATUS_LABELS: Record<ContractStatus, string> = { running: 'Running', paid_off: 'Paid off', sold: 'Sold', refinanced: 'Refinanced' };
-const statusLabel = (s: string) => s in LOAN_STATUS_LABELS ? `External: ${LOAN_STATUS_LABELS[s as ContractStatus].toLowerCase()}` : s.replace(/_/g, ' ');
+const statusLabel = (s: string) => s in LOAN_STATUS_LABELS ? `Loan: ${LOAN_STATUS_LABELS[s as ContractStatus].toLowerCase()}` : s.replace(/_/g, ' ');
 
 export default function ContactLendingHistory({ contact, onAdd, onNotes, onEditLoan, onDeleteLoan, onChangeLoanStatus, onEditApplication, deletingId }: Props) {
   const navigate = useNavigate();
@@ -35,7 +35,7 @@ export default function ContactLendingHistory({ contact, onAdd, onNotes, onEditL
       amount: app.amount, status: app.status as string, roles: app.roles, application: app, loan: null,
     })),
     ...contact.lending_history.map(loan => ({
-      key: `loan:${loan.id}`, date: loan.start_date, source: 'external', sourceLabel: 'External loan',
+      key: `loan:${loan.id}`, date: loan.start_date, source: loan.arranged_by_us ? 'ours' : 'external', sourceLabel: loan.arranged_by_us ? 'Arranged by us' : 'External loan',
       title: loan.identifier || 'Loan on record', lender: loan.lender_name, amount: loan.amount,
       status: (loan.closure_status ?? 'running') as string, roles: [loan.contact_id === contact.id ? 'Borrower' : 'Guarantor'], application: null, loan,
     })),
@@ -49,7 +49,7 @@ export default function ContactLendingHistory({ contact, onAdd, onNotes, onEditL
       <div className="flex flex-wrap gap-2"><Button variant="secondary" size="sm" onClick={onNotes}>Notes history</Button><Button size="sm" onClick={onAdd}>Add historical loan</Button></div>
     </div>
     <div className="flex flex-wrap gap-3 mb-4">
-      <select aria-label="History source" className={selectClass} value={source} onChange={e => setSource(e.target.value)}><option value="all">All sources</option><option value="application">Portal applications</option><option value="settlement">Retained settlements</option><option value="external">External loans</option></select>
+      <select aria-label="History source" className={selectClass} value={source} onChange={e => setSource(e.target.value)}><option value="all">All sources</option><option value="application">Portal applications</option><option value="settlement">Retained settlements</option><option value="ours">Arranged by us (no application)</option><option value="external">External loans</option></select>
       <select aria-label="History status" className={selectClass} value={status} onChange={e => setStatus(e.target.value)}><option value="all">All statuses</option>{statuses.map(s => <option key={s} value={s}>{statusLabel(s)}</option>)}</select>
       <select aria-label="Role in loan" className={selectClass} value={role} onChange={e => setRole(e.target.value)}><option value="all">All roles</option>{roles.map(r => <option key={r}>{r}</option>)}</select>
       <span className="self-center text-sm text-muted-foreground">{filtered.length} records</span>

@@ -519,7 +519,7 @@ class _Exposure:
                 "key": f"line:{line.id}",
                 "application_id": line.application_id if line.application_id in apps else None,
                 "line_id": line.id,
-                "ours": bool(line.application_id),
+                "ours": line.is_ours,
                 "capacity": "Guarantor",
                 "guaranteed": True,
                 "via_organization_id": None,

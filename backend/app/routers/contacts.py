@@ -882,6 +882,7 @@ def _serialize_lending_entry(entry: LendingHistoryEntry) -> dict:
         "identifier": entry.identifier,
         "guarantors": guarantor_refs(entry),
         "notes": entry.notes,
+        "arranged_by_us": entry.is_ours,
         # Paid off / sold / refinanced — the same closure the commitment
         # schedule sets (services/contract_registry.py). None = running.
         "closure_status": entry.closure_status,

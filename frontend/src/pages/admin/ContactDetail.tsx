@@ -1023,7 +1023,7 @@ export default function ContactDetail() {
       <div className="grid gap-4 sm:grid-cols-3">
         <Card><p className="text-sm text-muted-foreground">Applications & settlements</p><p className="text-2xl font-semibold mt-1">{contact.applications.length}</p></Card>
         <Card><p className="text-sm text-muted-foreground">Settled applications</p><p className="text-2xl font-semibold mt-1">{contact.applications.filter(a => a.status === 'settled').length}</p></Card>
-        <Card><p className="text-sm text-muted-foreground">External loan records</p><p className="text-2xl font-semibold mt-1">{contact.lending_history.length}</p></Card>
+        <Card><p className="text-sm text-muted-foreground">Other loan records</p><p className="text-2xl font-semibold mt-1">{contact.lending_history.length}</p></Card>
       </div>
       {/* Profile — what lenders ask for about this person, kept here and
           reused by every loan. */}
@@ -1255,7 +1255,7 @@ export default function ContactDetail() {
             id: closingLoan.entry.id, holder_type: 'contact', holder_id: closingLoan.entry.contact_id,
             holder_name: contact ? `${contact.first_name} ${contact.last_name}`.trim() : '',
             lender_name: closingLoan.entry.lender_name, contract_number: closingLoan.entry.identifier,
-            settled_date: closingLoan.entry.start_date, amount: closingLoan.entry.amount, ours: false, matched: [],
+            settled_date: closingLoan.entry.start_date, amount: closingLoan.entry.amount, ours: !!closingLoan.entry.arranged_by_us, matched: [],
           }]}
           initialStatus={closingLoan.status === 'running' ? undefined : closingLoan.status}
           busy={closingLoanBusy}

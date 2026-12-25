@@ -22,12 +22,13 @@ class LendingHistoryEntry(Base):
     """A loan a person or entity holds — one line of their business commitment
     schedule (see services/commitment_schedule.py).
 
-    Two kinds share the table. With `application_id` set it is a loan we
-    arranged, created from the settled deal the first time the holder's schedule
-    is drawn and the desk's to correct from then on; it outlives the
-    application's archiving. Without it, it is a commitment held elsewhere,
-    keyed in by the desk. `other_broker_name` is internal: the schedule never
-    prints who arranged a loan held elsewhere.
+    Two kinds share the table (`is_ours`). A loan we arranged either has
+    `application_id` set — created from the settled deal the first time the
+    holder's schedule is drawn and the desk's to correct from then on; it
+    outlives the application's archiving — or, for loans from before the portal,
+    `arranged_by_us` (imported from the desk's spreadsheets, or ticked by hand).
+    Anything else is a commitment held elsewhere. `other_broker_name` is
+    internal: the schedule never prints who arranged a loan held elsewhere.
 
     The holder is a contact (`contact_id`) or an entity (`organization_id`) —
     exactly one."""
@@ -43,6 +44,9 @@ class LendingHistoryEntry(Base):
     # The settled deal this line was created from. No FK: settled applications
     # are archived to snapshots and purged, and the schedule line must survive.
     application_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    # We arranged it, but no portal application stands behind it. Read `is_ours`,
+    # not this, to tell our loans from others'.
+    arranged_by_us: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa_false())
 
     lender_name: Mapped[str] = mapped_column(String(200), nullable=False)
     amount: Mapped[float] = mapped_column(Float, nullable=False)
@@ -107,3 +111,7 @@ class LendingHistoryEntry(Base):
         "LendingGuarantor", back_populates="entry", cascade="all, delete-orphan",
         order_by="LendingGuarantor.created_at", lazy="selectin",
     )
+
+    @property
+    def is_ours(self) -> bool:
+        return bool(self.application_id or self.arranged_by_us)
