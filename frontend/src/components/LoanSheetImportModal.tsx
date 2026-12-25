@@ -1,8 +1,8 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState, type ReactNode, type SelectHTMLAttributes } from 'react';
 import { createPortal } from 'react-dom';
 import api from '../api/client';
 import { useToast } from './Toast';
-import { Button, DatePicker, Input, Select } from './ui';
+import { Button, DatePicker, Input } from './ui';
 import GuarantorsField from './clients/GuarantorsField';
 import { formatDate, getErrorMessage, todayIso } from '../lib/utils';
 import { ASSET_NOTES_PLACEHOLDER, ASSET_NOTES_REQUIRED, normaliseVinLines, vinLinesError } from '../lib/vin';
@@ -34,7 +34,32 @@ const FIELDS: { key: keyof LoanSheetLoan; label: string; type: FieldType }[] = [
   { key: 'identifier_notes', label: 'Asset notes — needed with a serial no.', type: 'textarea' },
   { key: 'notes', label: 'Internal notes', type: 'textarea' },
 ];
-const LABEL = 'block text-[11px] font-semibold text-muted-foreground uppercase tracking-wider mb-1';
+const FIELD = Object.fromEntries(FIELDS.map((f) => [f.key, f])) as Record<string, (typeof FIELDS)[number]>;
+const LABEL = 'block text-[11px] font-semibold text-muted-foreground uppercase tracking-wider mb-1.5';
+
+/** A dropdown whose arrow keeps its distance from the edge, at either height. */
+function Dropdown({ compact, children, ...props }: SelectHTMLAttributes<HTMLSelectElement> & { compact?: boolean }) {
+  return (
+    <div className="relative">
+      <select {...props} className={`led-input cursor-pointer appearance-none !pr-8 ${compact ? '!h-8 !text-[12.5px]' : '!h-10 !text-[14px]'}`}>
+        {children}
+      </select>
+      <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground">
+        <path d="m4 6 4 4 4-4" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </div>
+  );
+}
+
+/** One titled group of fields in a loan's form. */
+function FieldGroup({ title, cols = 'sm:grid-cols-3', children }: { title: string; cols?: string; children: ReactNode }) {
+  return (
+    <section className="border-t border-border px-4 py-5 first:border-t-0 sm:px-5">
+      <h5 className="mb-3 text-[13px] font-semibold text-foreground">{title}</h5>
+      <div className={`grid grid-cols-1 gap-x-4 gap-y-4 ${cols}`}>{children}</div>
+    </section>
+  );
+}
 
 /** A loan as the desk is editing it: every field as typed. */
 interface Draft {
@@ -245,127 +270,175 @@ export default function LoanSheetImportModal({ base, holderType, holderId, holde
     const stops = blockers[id] ?? [];
     const isOpen = open.has(id);
     const canKeep = d.keepDuplicates || stops.some((s) => s.duplicate);
+    // A suggestion taken is a problem dealt with.
+    const issues = source.issues.filter((i) => !(i.field && i.value && d.values[i.field] === i.value));
+    const field = (key: keyof LoanSheetLoan, span = '') => {
+      const f = FIELD[key];
+      return (
+        <div key={key} className={span}>
+          <label className={LABEL} htmlFor={`${id}-${key}`}>{f.label}</label>
+          {f.type === 'textarea' ? (
+            <textarea
+              id={`${id}-${key}`}
+              className="led-input !h-auto min-h-[76px] resize-y !px-3 !py-2 !text-[14px] leading-snug"
+              placeholder={key === 'identifier_notes' ? ASSET_NOTES_PLACEHOLDER : undefined}
+              value={d.values[key]}
+              onChange={(e) => setValue(id, key, key === 'vin' ? normaliseVinLines(e.target.value) : e.target.value)}
+            />
+          ) : f.type === 'date' ? (
+            <DatePicker id={`${id}-${key}`} value={d.values[key]} onChange={(v) => setValue(id, key, v)} />
+          ) : (
+            <Input
+              id={`${id}-${key}`}
+              type={f.type}
+              step={f.type === 'number' ? 'any' : undefined}
+              min={f.type === 'number' ? 0 : undefined}
+              value={d.values[key]}
+              onChange={(e) => setValue(id, key, e.target.value)}
+            />
+          )}
+        </div>
+      );
+    };
     return (
-      <div key={id} id={`loan-${id}`} className={`border-b border-border/60 py-2.5 ${d.include ? '' : 'opacity-60'}`}>
-        <div className="flex items-start gap-3">
+      <div key={id} id={`loan-${id}`} className="border-b border-border py-4 last:border-b-0">
+        <div className={`flex items-start gap-3 ${d.include ? '' : 'opacity-60'}`}>
           <input
             type="checkbox"
             aria-label={`Import the loan on row ${source.row}`}
             checked={d.include}
             onChange={(e) => patch(id, (x) => ({ ...x, include: e.target.checked }))}
-            className="mt-1 h-4 w-4 accent-[var(--led-ink)]"
+            className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--led-ink)]"
           />
-          <button type="button" onClick={() => toggleOpen(id)} aria-expanded={isOpen} className="min-w-0 flex-1 text-left">
-            <span className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-[13px]">
-              <span className="w-12 shrink-0 text-[11.5px] text-muted-foreground">Row {source.row}</span>
-              <span className="font-semibold text-foreground">{d.values.lender_name || 'No lender'}</span>
-              <span className="text-muted-foreground">{d.values.identifier || 'No contract no.'}</span>
-              <span className="ml-auto font-medium tabular-nums">{d.values.amount.trim() === '' ? 'No amount' : money(Number(d.values.amount))}</span>
-            </span>
-            <span className="mt-0.5 block truncate pl-[60px] text-[12px] text-muted-foreground">
-              {[
-                d.values.start_date && formatDate(d.values.start_date),
-                d.values.repayment_amount && `${money(Number(d.values.repayment_amount))} a month`,
-                d.values.asset_description.split('\n').join('; '),
-              ].filter(Boolean).join(' · ')}
-            </span>
-          </button>
-          <Select
-            aria-label="Who arranged it"
-            value={d.ours ? 'ours' : 'other'}
-            onChange={(e) => patch(id, (x) => ({ ...x, ours: e.target.value === 'ours' }))}
-            title={`Read as ${source.arranged_by_us ? 'ours' : 'another broker’s'}: ${source.arranged_reason}`}
-            className="!h-8 !w-[128px] !py-0 text-[12px]"
-          >
-            <option value="ours">Ours</option>
-            <option value="other">Other / direct</option>
-          </Select>
-          <Button type="button" variant="ghost" size="sm" onClick={() => toggleOpen(id)}>{isOpen ? 'Close' : 'Edit'}</Button>
-        </div>
-        <ul className="mt-1 space-y-1 pl-[88px] text-[12px]">
-          {stops.map((s) => <li key={s.text} role="alert" className="font-medium text-[var(--led-danger)]">{s.text}</li>)}
-          {canKeep && (
-            <li>
-              <label className="inline-flex cursor-pointer items-center gap-1.5">
-                <input
-                  type="checkbox"
-                  checked={d.keepDuplicates}
-                  onChange={(e) => patch(id, (x) => ({ ...x, keepDuplicates: e.target.checked }))}
-                  className="h-3.5 w-3.5 accent-[var(--led-ink)]"
-                />
-                Keep both loans running with the same asset
-              </label>
-            </li>
-          )}
-          {/* A suggestion taken is a problem dealt with. */}
-          {source.issues.filter((i) => !(i.field && i.value && d.values[i.field] === i.value)).map((issue) => (
-            <li key={issue.text} className="text-[var(--led-warning)]">
-              {issue.text}
-              {issue.field && issue.value && (
-                <button type="button" onClick={() => applySuggestion(d, issue.field!, issue.value!)} className="ml-2 font-semibold underline">
-                  Use {issue.field.endsWith('_date') ? formatDate(issue.value) : issue.value}
-                </button>
-              )}
-            </li>
-          ))}
-          {source.existing.map((e, i) => (
-            <li key={i} className="text-muted-foreground">
-              Matches {e.holder_name} · {e.lender_name}{e.contract_number ? ` · ${e.contract_number}` : ''} · {money(e.amount)}{e.closed ? ' (closed)' : ''} — {e.why}
-            </li>
-          ))}
-        </ul>
-        {isOpen && (
-          <div className="mt-3 grid grid-cols-1 gap-3 rounded-lg bg-secondary/40 p-4 sm:grid-cols-3">
-            <div>
-              <label className={LABEL} htmlFor={`${id}-status`}>Status</label>
-              <Select id={`${id}-status`} value={d.status} onChange={(e) => patch(id, (x) => ({ ...x, status: e.target.value as Draft['status'] }))}>
-                {d.status === '' && <option value="">Choose…</option>}
-                <option value="running">Running</option>
-                <option value="paid_off">Paid off</option>
-                <option value="sold">Sold</option>
-                <option value="refinanced">Refinanced</option>
-              </Select>
-            </div>
-            {d.status !== '' && d.status !== 'running' && (
-              <div>
-                <label className={LABEL} htmlFor={`${id}-ended`}>Date ended *</label>
-                <DatePicker id={`${id}-ended`} value={d.endedOn} max={todayIso()} min={d.values.start_date || undefined} onChange={(v) => patch(id, (x) => ({ ...x, endedOn: v }))} />
+          <div className="min-w-0 flex-1">
+            <div className="sm:flex sm:items-start sm:gap-5">
+              <button type="button" onClick={() => toggleOpen(id)} aria-expanded={isOpen} className="block w-full min-w-0 text-left sm:w-auto sm:flex-1">
+                <span className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 text-[13.5px] leading-5">
+                  <span className="font-semibold text-foreground">{d.values.lender_name || 'No lender'}</span>
+                  <span className="text-muted-foreground">{d.values.identifier || 'No contract no.'}</span>
+                  <span className="text-[12px] text-muted-foreground">Row {source.row}</span>
+                </span>
+                <span className="mt-1 block truncate text-[12.5px] leading-5 text-muted-foreground">
+                  {[
+                    d.values.start_date && formatDate(d.values.start_date),
+                    d.values.repayment_amount && `${money(Number(d.values.repayment_amount))} a month`,
+                    d.values.asset_description.split('\n').join('; '),
+                  ].filter(Boolean).join(' · ')}
+                </span>
+              </button>
+              {/* Fixed widths, so the columns line up from one loan to the next. */}
+              <div className="mt-2.5 flex shrink-0 items-center gap-3 sm:-mt-1.5">
+                <span className="mr-auto text-[13.5px] font-semibold tabular-nums sm:mr-1 sm:w-[112px] sm:text-right">
+                  {d.values.amount.trim() === '' ? 'No amount' : money(Number(d.values.amount))}
+                </span>
+                <div className="w-[138px]">
+                  <Dropdown
+                    compact
+                    aria-label="Who arranged it"
+                    value={d.ours ? 'ours' : 'other'}
+                    onChange={(e) => patch(id, (x) => ({ ...x, ours: e.target.value === 'ours' }))}
+                    title={`Read as ${source.arranged_by_us ? 'ours' : 'another broker’s'}: ${source.arranged_reason}`}
+                  >
+                    <option value="ours">Ours</option>
+                    <option value="other">Other / direct</option>
+                  </Dropdown>
+                </div>
+                <Button type="button" variant="secondary" size="sm" className="!h-8 w-[60px] justify-center" onClick={() => toggleOpen(id)}>{isOpen ? 'Close' : 'Edit'}</Button>
               </div>
-            )}
-            <div className="sm:col-span-3">
-              <label className={LABEL} htmlFor={`${id}-guarantors`}>Guaranteed by</label>
-              <GuarantorsField
-                id={`${id}-guarantors`}
-                value={d.guarantors}
-                excludeContactIds={holderType === 'contact' ? [holderId] : []}
-                onChange={(next) => patch(id, (x) => ({ ...x, guarantors: next }))}
-              />
             </div>
-            {FIELDS.map((f) => (
-              <div key={f.key} className={f.type === 'textarea' ? 'sm:col-span-3' : ''}>
-                <label className={LABEL} htmlFor={`${id}-${f.key}`}>{f.label}</label>
-                {f.type === 'textarea' ? (
-                  <textarea
-                    id={`${id}-${f.key}`}
-                    className="led-input min-h-[56px] w-full resize-y text-sm"
-                    placeholder={f.key === 'identifier_notes' ? ASSET_NOTES_PLACEHOLDER : undefined}
-                    value={d.values[f.key]}
-                    onChange={(e) => setValue(id, f.key, f.key === 'vin' ? normaliseVinLines(e.target.value) : e.target.value)}
-                  />
-                ) : f.type === 'date' ? (
-                  <DatePicker id={`${id}-${f.key}`} value={d.values[f.key]} onChange={(v) => setValue(id, f.key, v)} />
-                ) : (
-                  <Input
-                    id={`${id}-${f.key}`}
-                    type={f.type}
-                    step={f.type === 'number' ? 'any' : undefined}
-                    min={f.type === 'number' ? 0 : undefined}
-                    value={d.values[f.key]}
-                    onChange={(e) => setValue(id, f.key, e.target.value)}
-                  />
+            {(stops.length > 0 || canKeep || issues.length > 0 || source.existing.length > 0) && (
+              <ul className="mt-2 space-y-1.5 text-[12.5px] leading-5">
+                {stops.map((s) => <li key={s.text} role="alert" className="font-medium text-[var(--led-danger)]">{s.text}</li>)}
+                {canKeep && (
+                  <li>
+                    <label className="inline-flex cursor-pointer items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={d.keepDuplicates}
+                        onChange={(e) => patch(id, (x) => ({ ...x, keepDuplicates: e.target.checked }))}
+                        className="h-3.5 w-3.5 accent-[var(--led-ink)]"
+                      />
+                      Keep both loans running with the same asset
+                    </label>
+                  </li>
                 )}
+                {issues.map((issue) => (
+                  <li key={issue.text} className="text-[var(--led-warning)]">
+                    {issue.text}
+                    {issue.field && issue.value && (
+                      <button type="button" onClick={() => applySuggestion(d, issue.field!, issue.value!)} className="ml-2 font-semibold underline underline-offset-2">
+                        Use {issue.field.endsWith('_date') ? formatDate(issue.value) : issue.value}
+                      </button>
+                    )}
+                  </li>
+                ))}
+                {source.existing.map((e, i) => (
+                  <li key={i} className="text-muted-foreground">
+                    Matches {e.holder_name} · {e.lender_name}{e.contract_number ? ` · ${e.contract_number}` : ''} · {money(e.amount)}{e.closed ? ' (closed)' : ''} — {e.why}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+        {isOpen && (
+          <div className="mt-4 rounded-[10px] border border-border bg-card sm:ml-7">
+            <FieldGroup title="Loan">
+              {field('lender_name')}
+              {field('identifier')}
+              {field('amount')}
+              {field('start_date')}
+              {field('term_months')}
+              {field('end_date')}
+              <div>
+                <label className={LABEL} htmlFor={`${id}-status`}>Status</label>
+                <Dropdown id={`${id}-status`} value={d.status} onChange={(e) => patch(id, (x) => ({ ...x, status: e.target.value as Draft['status'] }))}>
+                  {d.status === '' && <option value="">Choose…</option>}
+                  <option value="running">Running</option>
+                  <option value="paid_off">Paid off</option>
+                  <option value="sold">Sold</option>
+                  <option value="refinanced">Refinanced</option>
+                </Dropdown>
               </div>
-            ))}
+              {d.status !== '' && d.status !== 'running' && (
+                <div>
+                  <label className={LABEL} htmlFor={`${id}-ended`}>Date ended *</label>
+                  <DatePicker id={`${id}-ended`} value={d.endedOn} max={todayIso()} min={d.values.start_date || undefined} onChange={(v) => patch(id, (x) => ({ ...x, endedOn: v }))} />
+                </div>
+              )}
+            </FieldGroup>
+            <FieldGroup title="Repayments" cols="sm:grid-cols-2 lg:grid-cols-4">
+              {field('repayment_amount')}
+              {field('balloon')}
+              {field('interest_rate')}
+              {field('brokerage_amount')}
+            </FieldGroup>
+            <FieldGroup title="Asset">
+              {field('asset_description')}
+              {field('vin')}
+              {field('serial_numbers')}
+              {field('identifier_notes', 'sm:col-span-3')}
+              {field('asset_price_ex_gst')}
+              {field('gst_claimed')}
+              {field('tax_invoice_date')}
+            </FieldGroup>
+            <FieldGroup title="PPSR">
+              {field('ppsr_charge_number')}
+              {field('ppsr_change_number')}
+              {field('ppsr_organisation_identifier')}
+            </FieldGroup>
+            <FieldGroup title="Guarantors and notes" cols="">
+              <div>
+                <label className={LABEL} htmlFor={`${id}-guarantors`}>Guaranteed by</label>
+                <GuarantorsField
+                  id={`${id}-guarantors`}
+                  value={d.guarantors}
+                  excludeContactIds={holderType === 'contact' ? [holderId] : []}
+                  onChange={(next) => patch(id, (x) => ({ ...x, guarantors: next }))}
+                />
+              </div>
+              {field('notes')}
+            </FieldGroup>
           </div>
         )}
       </div>
@@ -406,26 +479,26 @@ export default function LoanSheetImportModal({ base, holderType, holderId, holde
             </button>
           </div>
         ) : (
-          <div className="flex-1 overflow-y-auto px-6 py-4">
+          <div className="flex-1 overflow-y-auto px-6 py-5">
             {preview.sheets.length > 1 && (
-              <div className="mb-4 max-w-[420px]">
+              <div className="mb-7 max-w-[420px]">
                 <label className={LABEL} htmlFor="loan-import-tab">Tab for {holderName}</label>
-                <Select id="loan-import-tab" value={String(tab)} onChange={(e) => showTab(preview, Number(e.target.value))}>
+                <Dropdown id="loan-import-tab" value={String(tab)} onChange={(e) => showTab(preview, Number(e.target.value))}>
                   {preview.sheets.map((s, i) => (
                     <option key={i} value={i} disabled={!s.loans.length}>{s.name} ({s.loans.length} loan{s.loans.length === 1 ? '' : 's'})</option>
                   ))}
-                </Select>
-                <p className="mt-1 text-[12px] text-muted-foreground">Only this tab is imported. Changing tab drops your edits.</p>
+                </Dropdown>
+                <p className="mt-1.5 text-[12.5px] text-muted-foreground">Only this tab is imported. Changing tab drops your edits.</p>
               </div>
             )}
             {GROUPS.map((g) => {
               const rows = drafts.filter((d) => groupOf(d.source) === g.key);
               if (!rows.length) return null;
               return (
-                <section key={g.key} className="mb-6">
-                  <h4 className="text-[13px] font-bold">{g.title} <span className="font-normal text-muted-foreground">({rows.length})</span></h4>
-                  <p className="mb-1 text-[12px] text-muted-foreground">{g.hint}</p>
-                  {rows.map(renderLoan)}
+                <section key={g.key} className="mb-8 last:mb-0">
+                  <h4 className="text-[14px] font-semibold">{g.title} <span className="font-normal text-muted-foreground">({rows.length})</span></h4>
+                  <p className="mt-0.5 text-[12.5px] text-muted-foreground">{g.hint}</p>
+                  <div className="mt-3 border-t border-border">{rows.map(renderLoan)}</div>
                 </section>
               );
             })}
