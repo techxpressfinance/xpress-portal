@@ -613,6 +613,8 @@ export interface ApplicationNote {
   answered_by_name?: string | null;
   /** Related contacts/entities this note has been shared onto (staff-only). */
   shared_with?: NoteShare[];
+  /** Lender Q&A: about the applicant, so it shows on all their applications. */
+  for_applicant?: boolean;
   created_at: string;
   updated_at: string | null;
   updated_by_name: string | null;
@@ -628,7 +630,7 @@ export interface NoteShare {
   shared_at: string | null;
 }
 
-export type NoteShareGroup = 'borrower' | 'trust' | 'guarantors' | 'individuals';
+export type NoteShareGroup = 'borrower' | 'trust' | 'guarantors' | 'individuals' | 'related' | 'people';
 
 /** A contact or entity related to a loan that its notes can be shared with. */
 export interface NoteShareTarget {
@@ -645,6 +647,14 @@ export interface SharedLoanNote extends ApplicationNote {
   shared_at: string;
   shared_by_name: string | null;
   loan: { id: string; ref: string; loan_type: LoanType; status: ApplicationStatus; name: string | null };
+}
+
+/** Lender questions from other applications that apply to this one's applicant.
+ *  No `applicant` = the application isn't linked to a client or entity record. */
+export interface ApplicantLenderQa {
+  applicant: { type: 'contact' | 'organization'; id: string; name: string } | null;
+  /** same_applicant false = shared from a related entity's application. */
+  notes: (SharedLoanNote & { same_applicant: boolean })[];
 }
 
 /** general = Deal Notes (the only kind clients/referrers can see); the rest are
@@ -2553,6 +2563,21 @@ export interface CommitmentClosure {
   superseded_by: CommitmentContractRef | null;
 }
 
+export type AssetReleaseOutcome = 'sold' | 'liquidated';
+
+/** An asset struck off a loan that carries on, and the payment received for it. */
+export interface AssetRelease {
+  id: string;
+  kind: 'vin' | 'serial';
+  identifier: string;
+  asset_description: string | null;
+  outcome: AssetReleaseOutcome;
+  label: string;
+  released_on: string;
+  amount_received: number;
+  notes: string | null;
+}
+
 export interface CommitmentRow {
   id: string;
   /** Who guarantees the loan — on screen only, never printed. */
@@ -2574,6 +2599,9 @@ export interface CommitmentRow {
   /** Display: VINs then serial / hull numbers, one per line (raw under `edit`). */
   vin: string | null;
   identifier_notes: string | null;
+  /** The struck-off assets as a download prints them; `releases` has the detail. */
+  released_assets: string | null;
+  releases: AssetRelease[];
   end_date: string | null;
   ppsr_charge_number: string | null;
   ppsr_change_number: string | null;
@@ -2603,6 +2631,37 @@ export interface CommitmentTotals {
   monthly_repayment: number;
   balloon: number;
   annual_repayment: number;
+}
+
+/** One registration read off a PPSR certificate (services/ppsr_certificate.py). */
+export interface PpsrRegistration {
+  key: string;
+  row: number;
+  include: boolean;
+  ppsr_charge_number: string | null;
+  ppsr_change_number: string | null;
+  /** The lender's ACN. */
+  ppsr_organisation_identifier: string | null;
+  lender_name: string;
+  start_date: string | null;
+  registration_end: string | null;
+  vin: string | null;
+  serial_numbers: string | null;
+  asset_description: string | null;
+  /** The register's own class of property, e.g. "Commercial · Motor Vehicle". */
+  collateral: string | null;
+  notes: string;
+  /** The loan it looks to belong to, and what gave it away. */
+  line_id: string | null;
+  match: string | null;
+  issues: { text: string; field: string | null; value: string | null }[];
+}
+
+export interface PpsrPreview {
+  file_name: string;
+  /** Read by OCR rather than from the PDF's own text. */
+  scanned: boolean;
+  registrations: PpsrRegistration[];
 }
 
 /** The two readings of the same lines: the loan-by-loan schedule, or the PPSR sheet. */

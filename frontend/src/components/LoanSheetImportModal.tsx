@@ -1,11 +1,13 @@
-import { useMemo, useRef, useState, type ReactNode, type SelectHTMLAttributes } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import api from '../api/client';
 import { useToast } from './Toast';
 import { Button, DatePicker, Input } from './ui';
 import GuarantorsField from './clients/GuarantorsField';
+import { Dropdown, FieldGroup } from './importFields';
 import { formatDate, getErrorMessage, todayIso } from '../lib/utils';
-import { ASSET_NOTES_PLACEHOLDER, ASSET_NOTES_REQUIRED, normaliseVinLines, vinLinesError } from '../lib/vin';
+import { ASSET_NOTES_PLACEHOLDER, ASSET_NOTES_REQUIRED, vinLinesError } from '../lib/vin';
+import IdentifierFields from './IdentifierFields';
 import type {
   CommitmentHolderType, CommitmentSchedule, GuarantorRef, LoanSheetLoan, LoanSheetPreview,
 } from '../types';
@@ -29,37 +31,13 @@ const FIELDS: { key: keyof LoanSheetLoan; label: string; type: FieldType }[] = [
   { key: 'gst_claimed', label: 'GST claimed ($)', type: 'number' },
   { key: 'tax_invoice_date', label: 'Tax invoice date', type: 'date' },
   { key: 'asset_description', label: 'Asset details (one per line)', type: 'textarea' },
-  { key: 'vin', label: 'VIN (one per line)', type: 'textarea' },
-  { key: 'serial_numbers', label: 'Serial / hull no. (one per line)', type: 'textarea' },
+  { key: 'vin', label: 'VIN', type: 'textarea' },
+  { key: 'serial_numbers', label: 'Serial / hull no.', type: 'textarea' },
   { key: 'identifier_notes', label: 'Asset notes — needed with a serial no.', type: 'textarea' },
   { key: 'notes', label: 'Internal notes', type: 'textarea' },
 ];
 const FIELD = Object.fromEntries(FIELDS.map((f) => [f.key, f])) as Record<string, (typeof FIELDS)[number]>;
 const LABEL = 'block text-[11px] font-semibold text-muted-foreground uppercase tracking-wider mb-1.5';
-
-/** A dropdown whose arrow keeps its distance from the edge, at either height. */
-function Dropdown({ compact, children, ...props }: SelectHTMLAttributes<HTMLSelectElement> & { compact?: boolean }) {
-  return (
-    <div className="relative">
-      <select {...props} className={`led-input cursor-pointer appearance-none !pr-8 ${compact ? '!h-8 !text-[12.5px]' : '!h-10 !text-[14px]'}`}>
-        {children}
-      </select>
-      <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground">
-        <path d="m4 6 4 4 4-4" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-    </div>
-  );
-}
-
-/** One titled group of fields in a loan's form. */
-function FieldGroup({ title, cols = 'sm:grid-cols-3', children }: { title: string; cols?: string; children: ReactNode }) {
-  return (
-    <section className="border-t border-border px-4 py-5 first:border-t-0 sm:px-5">
-      <h5 className="mb-3 text-[13px] font-semibold text-foreground">{title}</h5>
-      <div className={`grid grid-cols-1 gap-x-4 gap-y-4 ${cols}`}>{children}</div>
-    </section>
-  );
-}
 
 /** A loan as the desk is editing it: every field as typed. */
 interface Draft {
@@ -277,13 +255,15 @@ export default function LoanSheetImportModal({ base, holderType, holderId, holde
       return (
         <div key={key} className={span}>
           <label className={LABEL} htmlFor={`${id}-${key}`}>{f.label}</label>
-          {f.type === 'textarea' ? (
+          {key === 'vin' || key === 'serial_numbers' ? (
+            <IdentifierFields id={`${id}-${key}`} kind={key === 'vin' ? 'vin' : 'serial'} value={d.values[key]} onChange={(v) => setValue(id, key, v)} />
+          ) : f.type === 'textarea' ? (
             <textarea
               id={`${id}-${key}`}
               className="led-input !h-auto min-h-[76px] resize-y !px-3 !py-2 !text-[14px] leading-snug"
               placeholder={key === 'identifier_notes' ? ASSET_NOTES_PLACEHOLDER : undefined}
               value={d.values[key]}
-              onChange={(e) => setValue(id, key, key === 'vin' ? normaliseVinLines(e.target.value) : e.target.value)}
+              onChange={(e) => setValue(id, key, e.target.value)}
             />
           ) : f.type === 'date' ? (
             <DatePicker id={`${id}-${key}`} value={d.values[key]} onChange={(v) => setValue(id, key, v)} />
@@ -414,9 +394,9 @@ export default function LoanSheetImportModal({ base, holderType, holderId, holde
               {field('brokerage_amount')}
             </FieldGroup>
             <FieldGroup title="Asset">
-              {field('asset_description')}
-              {field('vin')}
-              {field('serial_numbers')}
+              {field('asset_description', 'sm:col-span-3')}
+              {field('vin', 'sm:col-span-3')}
+              {field('serial_numbers', 'sm:col-span-3')}
               {field('identifier_notes', 'sm:col-span-3')}
               {field('asset_price_ex_gst')}
               {field('gst_claimed')}

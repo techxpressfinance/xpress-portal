@@ -7,15 +7,19 @@ import { useConfirm } from '../hooks/useConfirm';
 import { Button, Card, DatePicker, Input, Select } from './ui';
 import { formatDate, getErrorMessage, toLocalDateInput, todayIso } from '../lib/utils';
 import { saveBlob } from '../lib/arrears';
-import { ASSET_NOTES_PLACEHOLDER, ASSET_NOTES_REQUIRED, normaliseVinLines, vinLinesError } from '../lib/vin';
+import { ASSET_NOTES_PLACEHOLDER, ASSET_NOTES_REQUIRED, vinLinesError } from '../lib/vin';
 import { downloadElementPdf } from '../lib/pdfExport';
 import { A4_PRINT_WIDTH_PX, PRINT_INSET } from '../lib/printPage';
 import XpressPrintHeader from './print/XpressPrintHeader';
 import VinMatchWarning from './VinMatchWarning';
 import GuarantorsField from './clients/GuarantorsField';
 import LoanSheetImportModal from './LoanSheetImportModal';
+import PpsrImportModal from './PpsrImportModal';
+import IdentifierFields from './IdentifierFields';
+import AssetReleaseDialog, { assetsOf } from './AssetReleaseDialog';
 import { sameGuarantors } from '../lib/guarantors';
 import type {
+  AssetRelease,
   CommitmentColumn,
   CommitmentContractRef,
   CommitmentHolderType,
@@ -118,7 +122,9 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
   // Closing contracts outside the edit form: resolving a flagged duplicate, or by hand.
   const [closing, setClosing] = useState<{ mode: 'resolve' | 'close'; contracts: CommitmentContractRef[]; status?: ContractClosureStatus } | null>(null);
   const [closingBusy, setClosingBusy] = useState(false);
+  const [striking, setStriking] = useState<CommitmentRow | null>(null);
   const [importing, setImporting] = useState(false);
+  const [importingPpsr, setImportingPpsr] = useState(false);
   const [showClosed, setShowClosed] = useState(false);
   const pickerRef = useRef<HTMLDivElement>(null);
   const pickerMenuRef = useRef<HTMLDivElement>(null);
@@ -283,6 +289,33 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
     }
   };
 
+  const putBack = async (row: CommitmentRow, release: AssetRelease) => {
+    if (!(await confirm({
+      title: 'Put this asset back on the loan?',
+      message: `${release.identifier} goes back on the ${row.lender_name} loan. Its record is deleted: ${release.label.toLowerCase()} ${formatDate(release.released_on)}, ${money(release.amount_received)} received${release.notes ? ', and the notes' : ''}.`,
+      confirmText: 'Put back',
+    }))) return;
+    try {
+      const { data } = await api.delete<CommitmentSchedule>(`${base}/lines/${row.id}/releases/${release.id}`);
+      setData(data);
+      onChanged?.();
+    } catch (err) {
+      toast(getErrorMessage(err, 'Failed to put the asset back'), 'error');
+    }
+  };
+
+  // Moves the loan to the other section; everything else on it stays.
+  const changeArranger = async (row: CommitmentRow, ours: boolean) => {
+    try {
+      const { data } = await api.patch<CommitmentSchedule>(`${base}/lines/${row.id}`, { arranged_by_us: ours });
+      setData(data);
+      toast(`${row.lender_name} moved to ${data.sections.find((s) => s.key === (ours ? 'ours' : 'other'))?.title ?? 'the other section'}`, 'success');
+      onChanged?.();
+    } catch (err) {
+      toast(getErrorMessage(err, 'Failed to move the loan'), 'error');
+    }
+  };
+
   const reopenContract = async (row: CommitmentRow) => {
     if (!(await confirm({
       title: 'Reopen this contract?',
@@ -386,6 +419,7 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
               />
               Include paid-off loans{data?.closed.length ? ` (${data.closed.length})` : ''}
             </label>
+            {view === 'ppsr' && <Button size="sm" variant="secondary" onClick={() => setImportingPpsr(true)} disabled={!data}>Import PPSR certificates</Button>}
             <Button size="sm" variant="secondary" onClick={() => setImporting(true)} disabled={!data}>Import from Excel</Button>
             <Button size="sm" onClick={download} loading={downloading} disabled={!data}>Download</Button>
           </div>
@@ -399,9 +433,7 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
               <div key={section.key} className={`mb-6 rounded-r-lg border-l-4 py-3 pl-4 pr-2 ${SECTION_TONE[section.key].screen}`}>
                 <div className="flex items-center justify-between mb-2">
                   <h4 className="text-[13px] font-bold uppercase tracking-wider">{section.title}</h4>
-                  {section.key === 'other' && (
-                    <Button variant="secondary" size="sm" onClick={() => setEditing({ row: null, section: 'other' })}>+ Add commitment</Button>
-                  )}
+                  <Button variant="secondary" size="sm" onClick={() => setEditing({ row: null, section: section.key })}>+ Add commitment</Button>
                 </div>
                 {!section.rows.length ? (
                   <p className="py-3 text-sm text-muted-foreground">
@@ -426,6 +458,11 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
                                 {c.key === 'lender_name' && row.application_id ? (
                                   <Link to={`/admin/applications/${row.application_id}`} className="hover:underline">{row.lender_name}</Link>
                                 ) : cellText(c, row) || <span className="text-muted-foreground">—</span>}
+                                {c.key === 'vin' && <StruckOff releases={row.releases} onUndo={(r) => void putBack(row, r)} />}
+                                {/* The last asset goes with the loan: that is its status. */}
+                                {c.key === 'vin' && assetsOf(row).length > 1 && (
+                                  <button type="button" onClick={() => setStriking(row)} className="mt-1.5 block text-[12px] text-muted-foreground underline hover:text-foreground">Strike one off</button>
+                                )}
                               </td>
                             ))}
                             <td className="py-2 whitespace-nowrap text-right">
@@ -448,7 +485,23 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
                                 value="running"
                                 onChange={(next) => { if (next !== 'running') setClosing({ mode: 'close', contracts: [asRef(row)], status: next }); }}
                               />
+                              {/* A settled deal's loan is ours whatever anyone picks. */}
+                              {!row.application_id && (
+                                <select
+                                  aria-label="Who arranged this loan"
+                                  className="led-input !h-7 !w-auto mr-1 !py-0 text-[12px] font-medium"
+                                  value={row.ours ? 'ours' : 'other'}
+                                  onChange={(e) => void changeArranger(row, e.target.value === 'ours')}
+                                >
+                                  <option value="ours">Ours</option>
+                                  <option value="other">Other broker / direct</option>
+                                </select>
+                              )}
                               <Button variant="ghost" size="sm" onClick={() => setEditing({ row, section: section.key })}>Edit</Button>
+                              {/* Normally under the VINs; here when that column is switched off. */}
+                              {!visibleKeys.includes('vin') && assetsOf(row).length > 1 && (
+                                <Button variant="ghost" size="sm" onClick={() => setStriking(row)}>Strike one off</Button>
+                              )}
                               {/* A loan from a settled deal would only come back. */}
                               {!row.application_id && (
                                 <Button variant="ghost" size="sm" onClick={() => removeLine(row)}>Remove</Button>
@@ -512,7 +565,7 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
                             <td className="py-2 pr-3">{row.lender_name}</td>
                             <td className="py-2 pr-3">{row.contract_number || '—'}</td>
                             <td className="py-2 pr-3 text-right tabular-nums whitespace-nowrap">{money(row.amount)}</td>
-                            <td className="py-2 pr-3 whitespace-pre-line">{row.vin || '—'}</td>
+                            <td className="py-2 pr-3 whitespace-pre-line">{row.vin || '—'}<StruckOff releases={row.releases} /></td>
                             <td className="py-2 pr-3">{row.ppsr_charge_number || '—'}</td>
                             <td className="py-2 pr-3 whitespace-nowrap">{row.closure?.closed_at ? formatDate(row.closure.closed_at) : <span className="font-semibold text-[var(--led-warning)]">Date not set</span>}</td>
                             <td className="py-2 pr-3 min-w-[180px]">
@@ -551,9 +604,39 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
           holderType={holderType}
           holderId={holderId}
           row={editing.row}
+          startsOurs={editing.section === 'ours'}
+          arranger={data?.arranger ?? 'Us'}
           statuses={data?.closure_statuses}
           onClose={() => setEditing(null)}
           onSaved={(next) => { setData(next); setEditing(null); onChanged?.(); }}
+        />
+      )}
+      {striking && (
+        <AssetReleaseDialog
+          base={base}
+          row={striking}
+          onClose={() => setStriking(null)}
+          onSaved={(next, asset) => {
+            setData(next);
+            setStriking(null);
+            toast(`${asset.identifier} struck off`, 'success');
+            onChanged?.();
+          }}
+        />
+      )}
+      {importingPpsr && data && (
+        <PpsrImportModal
+          base={base}
+          holderName={data.holder.name}
+          schedule={data}
+          onClose={() => setImportingPpsr(false)}
+          onImported={(next, added, updated) => {
+            setData(next);
+            setImportingPpsr(false);
+            const parts = [updated && `${updated} loan${updated === 1 ? '' : 's'} updated`, added && `${added} added`].filter(Boolean);
+            toast(parts.length ? `PPSR: ${parts.join(', ')}` : 'Those registrations were already on the schedule', 'success');
+            onChanged?.();
+          }}
         />
       )}
       {importing && data && (
@@ -583,6 +666,27 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
         />
       )}
     </section>
+  );
+}
+
+/** Assets sold off a loan, under the ones still on it — on screen only; a
+ *  download lists them in the "Assets sold off" column. */
+function StruckOff({ releases, onUndo }: { releases: AssetRelease[]; onUndo?: (release: AssetRelease) => void }) {
+  if (!releases.length) return null;
+  return (
+    <ul className="mt-1.5 space-y-1.5 whitespace-normal text-[12px] text-muted-foreground">
+      {releases.map((r) => (
+        <li key={r.id} title={[r.asset_description, r.notes].filter(Boolean).join(' — ') || undefined}>
+          <s>{r.identifier}</s>
+          <span className="block">
+            {r.label} {formatDate(r.released_on)} · {money(r.amount_received)} received
+            {onUndo && (
+              <button type="button" onClick={() => onUndo(r)} aria-label={`Undo striking off ${r.identifier}`} className="ml-1.5 underline hover:text-foreground">Undo</button>
+            )}
+          </span>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -717,9 +821,9 @@ const FIELD_GROUPS: { title: string; fields: { key: string; label: string; type?
   ] },
   { title: 'Asset', fields: [
     { key: 'asset_description', label: 'Asset details (one per line)', type: 'textarea' },
-    { key: 'vin', label: 'VIN (one per line, exactly 17 characters each)', type: 'textarea' },
+    { key: 'vin', label: 'VIN — 17 characters each', type: 'textarea' },
     // Boats, trailers, equipment — anything without a VIN.
-    { key: 'serial_numbers', label: 'Serial / hull no. (one per line)', type: 'textarea' },
+    { key: 'serial_numbers', label: 'Serial / hull no.', type: 'textarea' },
     { key: 'identifier_notes', label: 'Asset notes — required with a serial no.: what it is and where it came from (private sale / dealer)', type: 'textarea' },
   ] },
   { title: 'PPSR & tax', fields: [
@@ -753,11 +857,15 @@ function initialForm(row: CommitmentRow | null): FormState {
   };
 }
 
-function CommitmentLineModal({ base, holderType, holderId, row, statuses, onClose, onSaved }: {
+function CommitmentLineModal({ base, holderType, holderId, row, startsOurs, arranger, statuses, onClose, onSaved }: {
   base: string;
   holderType: CommitmentHolderType;
   holderId: string;
   row: CommitmentRow | null;
+  /** A new loan added from our own section starts as ours. */
+  startsOurs: boolean;
+  /** Our own name, as the schedule prints it. */
+  arranger: string;
   statuses?: { value: ContractClosureStatus; label: string }[];
   onClose: () => void;
   onSaved: (schedule: CommitmentSchedule) => void;
@@ -767,7 +875,7 @@ function CommitmentLineModal({ base, holderType, holderId, row, statuses, onClos
   const [guarantors, setGuarantors] = useState<GuarantorRef[]>(() => row?.guarantors ?? []);
   // Ours through its settled deal, or because the desk says we arranged it.
   const fromDeal = !!row?.application_id;
-  const [isOurs, setIsOurs] = useState(() => row?.ours ?? false);
+  const [isOurs, setIsOurs] = useState(() => row?.ours ?? startsOurs);
   const [saving, setSaving] = useState(false);
   // Active contracts already carrying the VIN/PPSR just entered (from the 409).
   const [conflicts, setConflicts] = useState<CommitmentContractRef[] | null>(null);
@@ -861,10 +969,23 @@ function CommitmentLineModal({ base, holderType, holderId, row, statuses, onClos
               : 'A loan held elsewhere. Who arranged it stays internal and never prints.'}
         </p>
         {!fromDeal && (
-          <label className="mb-4 flex items-center gap-2 text-[13px] cursor-pointer">
-            <input type="checkbox" checked={isOurs} onChange={(e) => setIsOurs(e.target.checked)} className="h-3.5 w-3.5 accent-[var(--led-ink)]" />
-            We arranged this loan
-          </label>
+          <div className="mb-4">
+            <span className={LABEL}>Who arranged this loan?</span>
+            <div className="inline-flex rounded-lg border border-border p-0.5" role="radiogroup" aria-label="Who arranged this loan?">
+              {([[true, arranger], [false, 'Other broker / direct']] as const).map(([ours, label]) => (
+                <button
+                  key={String(ours)}
+                  type="button"
+                  role="radio"
+                  aria-checked={isOurs === ours}
+                  onClick={() => setIsOurs(ours)}
+                  className={`rounded-md px-3 py-1.5 text-[12.5px] font-medium ${isOurs === ours ? 'bg-[var(--led-ink)] text-[var(--led-surface)]' : 'text-muted-foreground hover:text-foreground'}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
         )}
         {FIELD_GROUPS.map((group) => (
           <fieldset key={group.title} className="mb-4">
@@ -875,15 +996,24 @@ function CommitmentLineModal({ base, holderType, holderId, row, statuses, onClos
                   <label className={LABEL} htmlFor={`cl-${f.key}`}>{f.label}</label>
                   {f.type === 'textarea' ? (
                     <>
-                      <textarea
-                        id={`cl-${f.key}`}
-                        className="led-input w-full min-h-[60px] resize-y text-sm"
-                        placeholder={f.key === 'identifier_notes' ? ASSET_NOTES_PLACEHOLDER : undefined}
-                        value={form[f.key] ?? ''}
-                        onChange={(e) => set(f.key, f.key === 'vin' ? normaliseVinLines(e.target.value) : e.target.value)}
-                      />
-                      {f.key === 'vin' && vinLinesError(form.vin) && (
-                        <p role="alert" className="mt-1 text-[12px] font-medium text-[var(--led-danger)]">{vinLinesError(form.vin)}</p>
+                      {f.key === 'vin' || f.key === 'serial_numbers' ? (
+                        <IdentifierFields
+                          id={`cl-${f.key}`}
+                          kind={f.key === 'vin' ? 'vin' : 'serial'}
+                          value={form[f.key] ?? ''}
+                          onChange={(v) => set(f.key, v)}
+                        />
+                      ) : (
+                        <textarea
+                          id={`cl-${f.key}`}
+                          className="led-input w-full min-h-[60px] resize-y text-sm"
+                          placeholder={f.key === 'identifier_notes' ? ASSET_NOTES_PLACEHOLDER : undefined}
+                          value={form[f.key] ?? ''}
+                          onChange={(e) => set(f.key, e.target.value)}
+                        />
+                      )}
+                      {f.key === 'serial_numbers' && row && !row.closure && assetsOf(row).length > 1 && (
+                        <p className="mt-1.5 text-[12px] text-muted-foreground">Sold one of these? Close this and use “Strike one off” under the loan’s VINs, so the payment is recorded.</p>
                       )}
                       {f.key === 'vin' && [...new Set((form.vin ?? '').split('\n').map((v) => v.trim()).filter(Boolean))].map((v) => (
                         <VinMatchWarning

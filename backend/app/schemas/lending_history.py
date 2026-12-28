@@ -90,6 +90,20 @@ class ContractClosure(BaseModel):
     ended_on: Optional[date] = None
 
 
+class AssetStrikeOff(BaseModel):
+    """One asset sold or liquidated off a loan that carries on over the rest."""
+
+    kind: Literal["vin", "serial"]
+    identifier: str = Field(min_length=1, max_length=200)
+    outcome: Literal["sold", "liquidated"]
+    # The desk picks the day and enters the payment (0 if nothing came in).
+    released_on: date
+    amount_received: float = Field(ge=0, le=1_000_000_000, allow_inf_nan=False)
+    # The line of the loan's asset details that goes with it, if any.
+    asset_description: Optional[str] = Field(default=None, max_length=2000)
+    notes: Optional[str] = Field(default=None, max_length=2000)
+
+
 class PreviousContractClosure(ContractClosure):
     line_id: str = Field(min_length=1, max_length=36)
 
@@ -169,3 +183,16 @@ class LoanSheetLine(CommitmentLineCreate):
 class LoanSheetImport(BaseModel):
     file_name: Optional[str] = Field(default=None, max_length=300)
     loans: list[LoanSheetLine] = Field(min_length=1, max_length=500)
+
+
+class PpsrRegistrationLine(CommitmentLineUpdate):
+    """One registration from a PPSR certificate, as the desk left it."""
+
+    key: str = Field(min_length=1, max_length=40)
+    # The loan it goes on; without one it becomes a new line.
+    line_id: Optional[str] = Field(default=None, max_length=36)
+
+
+class PpsrImport(BaseModel):
+    file_names: list[str] = Field(default_factory=list, max_length=50)
+    registrations: list[PpsrRegistrationLine] = Field(min_length=1, max_length=500)

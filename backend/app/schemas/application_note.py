@@ -14,6 +14,8 @@ class ApplicationNoteCreate(BaseModel):
     decline_reason_id: Optional[str] = None
     # Lender Q&A only: the answer, when it is known as the question is logged.
     answer: Optional[str] = None
+    # Lender Q&A only: about the applicant, so it shows on all their applications.
+    for_applicant: bool = False
 
 
 class ApplicationNoteUpdate(BaseModel):
@@ -44,11 +46,16 @@ class NoteSharesUpdate(BaseModel):
     targets: list[NoteShareTarget]
 
 
+class NoteApplicantUpdate(BaseModel):
+    for_applicant: bool
+
+
 class ShareTargetOut(BaseModel):
     type: Literal["contact", "organization"]
     id: str
     name: str
-    group: Literal["borrower", "trust", "guarantors", "individuals"]
+    # "related" and "people" are the Lender Q&A groups (services/qa_sharing.py).
+    group: Literal["borrower", "trust", "guarantors", "individuals", "related", "people"]
     relationship: str
 
 
@@ -69,6 +76,8 @@ class ApplicationNoteOut(BaseModel):
     answered_at: Optional[datetime] = None
     answered_by_name: Optional[str] = None
     shared_with: list[NoteShareOut] = []
+    # Lender Q&A: marked for the applicant (not listed in shared_with).
+    for_applicant: bool = False
     created_at: datetime
     updated_at: Optional[datetime] = None
     updated_by_name: Optional[str] = None

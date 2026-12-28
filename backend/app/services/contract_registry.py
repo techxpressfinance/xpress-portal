@@ -29,16 +29,17 @@ CLOSURE_STATUSES: dict[str, str] = {
 }
 
 
-def _clean(value: Optional[str]) -> str:
+def clean(value: Optional[str]) -> str:
     return "".join((value or "").split()).upper()
 
 
 def vins_of(value: Optional[str]) -> set[str]:
-    return {v for v in (_clean(line) for line in (value or "").splitlines()) if v}
+    return {v for v in (clean(line) for line in (value or "").splitlines()) if v}
 
 
-def ppsr_of(value: Optional[str]) -> Optional[str]:
-    return _clean(value) or None
+def ppsr_of(value: Optional[str]) -> set[str]:
+    """A loan over several assets can carry a charge for each, comma separated."""
+    return {c for c in (clean(part) for part in (value or "").split(",")) if c}
 
 
 def asset_ids_of(vin: Optional[str], serial_numbers: Optional[str]) -> set[str]:
@@ -48,8 +49,14 @@ def asset_ids_of(vin: Optional[str], serial_numbers: Optional[str]) -> set[str]:
     return {f"VIN {v}" for v in vins_of(vin)} | {f"Serial {v}" for v in vins_of(serial_numbers)}
 
 
-def identifiers(entry: LendingHistoryEntry) -> tuple[set[str], Optional[str]]:
+def identifiers(entry: LendingHistoryEntry) -> tuple[set[str], set[str]]:
     return asset_ids_of(entry.vin, entry.serial_numbers), ppsr_of(entry.ppsr_charge_number)
+
+
+def struck_off(entry: LendingHistoryEntry) -> set[str]:
+    """Assets sold off this contract (services/asset_release.py), labelled the
+    same way. They are no longer on it, and free for another."""
+    return {f"{'VIN' if r.kind == 'vin' else 'Serial'} {clean(r.identifier)}" for r in entry.asset_releases}
 
 
 def holder_label(entry: LendingHistoryEntry) -> str:
@@ -95,7 +102,7 @@ def _active_with_identifiers(db: Session, tenant_id: str, exclude_ids: Iterable[
 
 
 def find_conflicts(
-    db: Session, tenant_id: str, vins: set[str], ppsr: Optional[str], exclude_id: Optional[str] = None,
+    db: Session, tenant_id: str, vins: set[str], ppsr: set[str], exclude_id: Optional[str] = None,
 ) -> list[tuple[LendingHistoryEntry, list[str]]]:
     """Active contracts (other than `exclude_id`) carrying any of these identifiers."""
     if not vins and not ppsr:
@@ -103,9 +110,7 @@ def find_conflicts(
     out = []
     for other in _active_with_identifiers(db, tenant_id, [exclude_id] if exclude_id else []):
         o_vins, o_ppsr = identifiers(other)
-        matched = sorted(vins & o_vins)
-        if ppsr and o_ppsr == ppsr:
-            matched.append(f"PPSR charge {ppsr}")
+        matched = sorted(vins & o_vins) + [f"PPSR charge {c}" for c in sorted(ppsr & o_ppsr)]
         if matched:
             out.append((other, matched))
     return out
@@ -122,9 +127,9 @@ def duplicate_index(db: Session, tenant_id: str) -> dict[str, list[tuple[Lending
         for v in vins:
             by_key.setdefault(v, []).append(e)
             labels[v] = v
-        if ppsr:
-            by_key.setdefault(f"ppsr:{ppsr}", []).append(e)
-            labels[f"ppsr:{ppsr}"] = f"PPSR charge {ppsr}"
+        for c in ppsr:
+            by_key.setdefault(f"ppsr:{c}", []).append(e)
+            labels[f"ppsr:{c}"] = f"PPSR charge {c}"
     result: dict[str, dict[str, tuple[LendingHistoryEntry, list[str]]]] = {}
     for key, group in by_key.items():
         if len(group) < 2:
@@ -144,14 +149,15 @@ def ended_at(day: date) -> datetime:
     return datetime.combine(day, time(12, 0), tzinfo=timezone.utc)
 
 
-def check_end_date(entry: LendingHistoryEntry, day: Optional[date]) -> Optional[str]:
-    """Why ``day`` can't be the date this contract ended, or None if it can."""
+def check_end_date(entry: LendingHistoryEntry, day: Optional[date], what: str = "end date") -> Optional[str]:
+    """Why ``day`` can't be the date this contract ended (or one of its assets
+    was sold), or None if it can."""
     if day is None:
         return None
     if day > datetime.now(timezone.utc).date() + timedelta(days=1):  # a day's grace for time zones
-        return "The end date can't be in the future"
+        return f"The {what} can't be in the future"
     if entry.start_date and day < entry.start_date:
-        return "The end date can't be before the loan started"
+        return f"The {what} can't be before the loan started"
     return None
 
 

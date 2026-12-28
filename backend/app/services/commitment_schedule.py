@@ -44,6 +44,7 @@ from app.models.tenant import Tenant
 from app.services.lending_guarantors import guarantor_refs
 from app.services.lender_pricing import latest_for_application
 from app.services.loan_category import application_asset_details
+from app.services import asset_release
 from app.services import contract_registry as registry
 from app.services.vin import application_identifier
 
@@ -65,6 +66,9 @@ COLUMNS: list[dict] = [
     # VINs and, for assets without one, serial / hull numbers — one per line.
     {"key": "vin", "label": "VIN / serial no.", "kind": "multiline", "group": "loan", "default": True},
     {"key": "identifier_notes", "label": "Asset notes", "kind": "multiline", "group": "loan", "default": False},
+    # Assets sold off a loan that carries on, and what came in for each. The
+    # current assets are the other columns' job, so this is opt in.
+    {"key": "released_assets", "label": "Assets sold off", "kind": "multiline", "group": "loan", "default": False},
     {"key": "end_date", "label": "End date", "kind": "date", "group": "loan", "default": True},
     {"key": "ppsr_charge_number", "label": "PPSR charge no.", "kind": "text", "group": "ppsr", "default": False},
     {"key": "ppsr_change_number", "label": "PPSR change no.", "kind": "text", "group": "ppsr", "default": False},
@@ -313,6 +317,8 @@ def _row(entry: LendingHistoryEntry, sr: int) -> dict:
         # under "edit".
         "vin": "\n".join(v for v in (entry.vin, entry.serial_numbers) if v) or None,
         "identifier_notes": entry.identifier_notes,
+        "released_assets": "\n".join(asset_release.as_text(r) for r in entry.asset_releases) or None,
+        "releases": [asset_release.as_dict(r) for r in entry.asset_releases],
         "end_date": entry.end_date,
         "ppsr_charge_number": entry.ppsr_charge_number,
         "ppsr_change_number": entry.ppsr_change_number,

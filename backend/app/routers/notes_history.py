@@ -28,7 +28,10 @@ from app.models.loan_applicant import ApplicationGuarantor
 from app.models.loan_application import LoanApplication
 from app.models.user import User
 from app.routers.application_notes import _note_to_out
+from app.services.access_control import check_application_access
 from app.services.activity_log import log_activity
+from app.services.note_share_targets import record_name
+from app.services.qa_sharing import applicant_record, notes_about
 from app.services.tenant_scope import get_tenant_id
 
 router = APIRouter(prefix="/api/notes-history", tags=["notes-history"])
@@ -310,36 +313,52 @@ def shared_notes(
     model = Contact if subject_type == "contact" else Organization
     if not db.query(model.id).filter(model.id == subject_id, model.tenant_id == tenant_id).first():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
-    column = ApplicationNoteShare.contact_id if subject_type == "contact" else ApplicationNoteShare.organization_id
-    rows = (
-        db.query(ApplicationNoteShare, ApplicationNote, LoanApplication)
-        .join(ApplicationNote, ApplicationNote.id == ApplicationNoteShare.note_id)
-        .join(LoanApplication, LoanApplication.id == ApplicationNote.application_id)
-        .filter(
-            column == subject_id,
-            ApplicationNoteShare.tenant_id == tenant_id,
-            LoanApplication.tenant_id == tenant_id,
-            LoanApplication.deleted_at.is_(None),
-        )
-        .all()
-    )
-    out = []
-    for share, note, app in rows:
-        if "personal" in note.visibility.split(","):
-            continue
-        applicant = " ".join(p for p in (app.applicant_first_name, app.applicant_last_name) if p)
-        out.append({
-            **_note_to_out(note),
-            "relationship": share.relationship_label,
-            "shared_at": share.shared_at,
-            "shared_by_name": share.shared_by.full_name if share.shared_by else None,
-            "loan": {
-                "id": app.id,
-                "ref": "APP-" + app.id.replace("-", "")[-6:].upper(),
-                "loan_type": app.loan_type.value,
-                "status": app.status.value,
-                "name": app.business_name or applicant or None,
-            },
-        })
-    out.sort(key=lambda n: n["created_at"], reverse=True)
-    return {"notes": out}
+    return {"notes": [_shared_out(*row) for row in notes_about(db, tenant_id, (subject_type, subject_id))]}
+
+
+def _shared_out(share: ApplicationNoteShare, note: ApplicationNote, app: LoanApplication) -> dict:
+    applicant = " ".join(p for p in (app.applicant_first_name, app.applicant_last_name) if p)
+    return {
+        **_note_to_out(note),
+        "relationship": share.relationship_label,
+        "shared_at": share.shared_at,
+        "shared_by_name": share.shared_by.full_name if share.shared_by else None,
+        "loan": {
+            "id": app.id,
+            "ref": "APP-" + app.id.replace("-", "")[-6:].upper(),
+            "loan_type": app.loan_type.value,
+            "status": app.status.value,
+            "name": app.business_name or applicant or None,
+        },
+    }
+
+
+@router.get("/application/{app_id}/lender-qa")
+def applicant_lender_qa(
+    app_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role("admin", "broker")),
+    tenant_id: str = Depends(get_tenant_id),
+):
+    """Lender questions from other applications that apply to this one's
+    applicant: marked for them on another of their loans, or shared with them
+    from a related entity's. ``applicant`` is None while the application isn't
+    linked to a record, so nothing can be marked yet."""
+    application = db.query(LoanApplication).filter(
+        LoanApplication.id == app_id, LoanApplication.tenant_id == tenant_id, LoanApplication.deleted_at.is_(None)).first()
+    if not application:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found")
+    check_application_access(application, current_user, db=db)
+    record = applicant_record(db, application)
+    if record is None:
+        return {"applicant": None, "notes": []}
+    kind, record_id = record
+    name = record_name(kind, db.get(Contact if kind == "contact" else Organization, record_id))
+    return {
+        "applicant": {"type": kind, "id": record_id, "name": name},
+        "notes": [
+            {**_shared_out(share, note, app), "same_applicant": applicant_record(db, app) == record}
+            for share, note, app in notes_about(db, tenant_id, record)
+            if app.id != app_id and note.category == "lender_qa"
+        ],
+    }

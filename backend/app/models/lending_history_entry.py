@@ -111,6 +111,11 @@ class LendingHistoryEntry(Base):
         "LendingGuarantor", back_populates="entry", cascade="all, delete-orphan",
         order_by="LendingGuarantor.created_at", lazy="selectin",
     )
+    # Assets sold off it while it carries on (models/lending_asset_release.py).
+    asset_releases = relationship(
+        "LendingAssetRelease", back_populates="entry", cascade="all, delete-orphan",
+        order_by="LendingAssetRelease.released_on, LendingAssetRelease.created_at", lazy="selectin",
+    )
 
     @property
     def is_ours(self) -> bool:

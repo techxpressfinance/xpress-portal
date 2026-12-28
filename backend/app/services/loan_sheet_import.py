@@ -631,25 +631,29 @@ _LENDER_SHORT = {
     "boq": "bankofqueensland", "anz": "australiaandnewzealandbankinggroup",
 }
 _LENDER_FILLER = re.compile(
-    r"\b(pty|ltd|limited|australia|finance|financial|financing|commercial|money|bank|banking|group|asset|capital|loans?|lending)\b", re.I)
+    r"\b(pty|ltd|limited|corporation|australia|finance|financial|financing|commercial|money|bank|banking|group|asset|capital|loans?|lending"
+    r"|leasing|services)\b", re.I)
+_COMPANY = re.compile(r"\b(pty|ltd|limited)\b", re.I)
 
 
-def _lender_keys(name: str) -> set[str]:
+def lender_keys(name: str) -> set[str]:
     full = _key(name)
     core = _key(_LENDER_FILLER.sub(" ", name))
-    keys = {full, _LENDER_SHORT.get(full, full), _LENDER_SHORT.get(core, core)}
+    # Its registered name, as a PPSR certificate has it ("National Australia Bank Limited").
+    named = _key(_COMPANY.sub(" ", name))
+    keys = {full, named, _LENDER_SHORT.get(full, full), _LENDER_SHORT.get(core, core)}
     return {k for k in keys if len(k) >= 3}
 
 
-def _match_lender(loan: dict, book: list[str]) -> None:
+def match_lender(loan: dict, book: list[str]) -> None:
     name = loan["lender_name"]
     if not name or any(name == b for b in book):
         return
     # "Metro -Milad", "CBA - REPLACEMENT": the lender, then a remark.
     head = re.split(r"\s*-\s*", name)[0].strip()
     for candidate in dict.fromkeys((name, head)):
-        keys = _lender_keys(candidate)
-        hits = [b for b in book if keys & _lender_keys(b)]
+        keys = lender_keys(candidate)
+        hits = [b for b in book if keys & lender_keys(b)]
         if len(hits) == 1:
             if _key(hits[0]) == _key(name):
                 loan["lender_name"] = hits[0]  # only the capitals or spacing differ
@@ -681,6 +685,8 @@ def _in_portal(loan: dict, entries: list[LendingHistoryEntry], holder_id: str) -
             out.append((e, "same contract no."))
         elif vins & registry.vins_of(e.vin):
             out.append((e, "same VIN"))
+        elif {f"VIN {v}" for v in vins} & registry.struck_off(e):
+            out.append((e, "same VIN, since sold off that loan"))
         elif here and loan["amount"] is not None and abs((e.amount or 0) - loan["amount"]) < 1:
             started = e.start_date.isoformat() if e.start_date else None
             if loan["start_date"] and started == loan["start_date"]:
@@ -702,7 +708,7 @@ def annotate(db: Session, sheets: list[dict], holder, tenant_id: str) -> list[di
             people.setdefault(_key(contact_name(c)), []).append(c)
     for sheet in sheets:
         for loan in sheet["loans"]:
-            _match_lender(loan, book)
+            match_lender(loan, book)
             unmatched = []
             for name in loan.pop("_guarantor_names"):
                 found = people.get(_key(name), [])

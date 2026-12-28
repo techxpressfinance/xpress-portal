@@ -130,13 +130,13 @@ def share_targets(db: Session, app: LoanApplication) -> list[ShareTarget]:
                 elif party.contact_id:
                     c.add("contact", party.contact_id, "trust", role)
 
-    _fill_names(db, c.targets, tenant_id)
+    fill_names(db, c.targets, tenant_id)
     # Records that no longer exist (or sit in another tenant) are not offered.
     targets = [t for t in c.targets.values() if t.name]
     return sorted(targets, key=lambda t: (GROUP_ORDER.index(t.group), t.name.lower()))
 
 
-def _fill_names(db: Session, targets: dict[tuple[str, str], ShareTarget], tenant_id: str | None) -> None:
+def fill_names(db: Session, targets: dict[tuple[str, str], ShareTarget], tenant_id: str | None) -> None:
     contact_ids = [i for (k, i) in targets if k == "contact"]
     org_ids = [i for (k, i) in targets if k == "organization"]
     if contact_ids:
