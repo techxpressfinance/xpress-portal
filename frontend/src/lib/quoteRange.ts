@@ -2,19 +2,14 @@
 // month, the desk's "Repayment display range"). Everything that follows from
 // the repayment — weekly, interest rate, total interest — is worked out at both
 // ends too: an exact figure beside a range would give the exact repayment away.
-import type { QuoteOption } from '../types';
+// The client's own requests get the ranges from the server, without the exact
+// figures (_client_ranges in backend/app/services/quote_display.py — keep the two
+// in step); this is for what staff preview, download and send.
+import type { FigureRange as Range, QuoteOption, QuoteRanges } from '../types';
 
-export interface Range { lo: number; hi: number }
+export type { FigureRange as Range, QuoteRanges } from '../types';
 
-export interface QuoteRanges {
-  monthly: Range | null;
-  weekly: Range | null;
-  totalInterest: Range | null;
-  /** Percent, like the stored client_interest_rate. */
-  rate: Range | null;
-}
-
-const NO_RANGES: QuoteRanges = { monthly: null, weekly: null, totalInterest: null, rate: null };
+const NO_RANGES: QuoteRanges = { monthly: null, weekly: null, total_interest: null, rate: null };
 
 const fmt2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -62,7 +57,7 @@ export function quoteRanges(
   const monthly = { lo: fmt2(Math.max(0, exact - delta)), hi: fmt2(exact + delta) };
   const weekly = { lo: fmt2(monthly.lo * 12 / 52), hi: fmt2(monthly.hi * 12 / 52) };
 
-  const totalInterest = opt.total_interest != null && months > 0
+  const total_interest = opt.total_interest != null && months > 0
     ? {
         lo: fmt2(Math.max(0, opt.total_interest - (exact - monthly.lo) * months)),
         hi: fmt2(opt.total_interest + (monthly.hi - exact) * months),
@@ -83,5 +78,5 @@ export function quoteRanges(
     rate = { lo: at(monthly.lo), hi: at(monthly.hi) };
   }
 
-  return { monthly, weekly, totalInterest, rate };
+  return { monthly, weekly, total_interest, rate };
 }

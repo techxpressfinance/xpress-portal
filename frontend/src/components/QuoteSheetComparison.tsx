@@ -2,6 +2,7 @@ import type { CSSProperties, ReactNode } from 'react';
 import type { QuoteSheet, QuoteOption } from '../types';
 import { migrateQuoteParams, termLabel } from '../lib/quoteTerms';
 import { FEE_KEYS, financedState, isBrokerageFinanced, isFeeFinanced, type FeeKey, type FeeOptionInputs } from '../lib/feeOptions';
+import { lenderCount, lenderInputs, lenderLabel } from '../lib/quoteLenders';
 import { quoteRanges, rangeDeltaOf, type QuoteRanges, type Range } from '../lib/quoteRange';
 
 interface QuoteSheetComparisonProps {
@@ -88,14 +89,18 @@ function computeAllUpRate(opt: QuoteOption, paymentType: string): number | null 
   }
 }
 
-type TermGroup = {
-  termMonths: number;
+/** One lender's quotes for a term. */
+type LenderQuotes = {
+  lender: number;
   noBalloon: QuoteOption | null;
   /** Every balloon quoted for the term, in the order the broker entered them. */
   balloons: QuoteOption[];
 };
 
-type TermColumn = { key: string; head: string; opt: QuoteOption };
+/** A term's quotes, lender by lender — just the one unless the sheet compares. */
+type TermGroup = { termMonths: number; lenders: LenderQuotes[] };
+
+type TermColumn = { key: string; head: string; opt: QuoteOption; lender: number };
 
 /** "30% Balloon" off the option's name; "With Balloon" for sheets that predate the %. */
 const balloonHead = (opt: QuoteOption): string => {
@@ -103,15 +108,17 @@ const balloonHead = (opt: QuoteOption): string => {
   return m ? `${m[1]}% Balloon` : 'With Balloon';
 };
 
-/** A term's quotes left to right: no balloon, then each balloon. */
-const termColumns = (g: TermGroup): TermColumn[] => [
-  ...(g.noBalloon ? [{ key: 'nb', head: 'No Balloon', opt: g.noBalloon }] : []),
-  ...g.balloons.map((opt, i) => ({ key: `b${i}`, head: balloonHead(opt), opt })),
+/** One lender's quotes left to right: no balloon, then each balloon. */
+const lenderColumns = (q: LenderQuotes): TermColumn[] => [
+  ...(q.noBalloon ? [{ key: `${q.lender}-nb`, head: 'No Balloon', opt: q.noBalloon, lender: q.lender }] : []),
+  ...q.balloons.map((opt, i) => ({ key: `${q.lender}-b${i}`, head: balloonHead(opt), opt, lender: q.lender })),
 ];
 
+const termColumns = (g: TermGroup): TermColumn[] => g.lenders.flatMap(lenderColumns);
+
 // A term card sits two to a row and holds two quotes comfortably. One quoting
-// more balloons than that takes the full row instead.
-const isWide = (g: TermGroup) => termColumns(g).length > 2;
+// more than that, or comparing lenders, takes the full row instead.
+const isWide = (g: TermGroup) => g.lenders.length > 1 || termColumns(g).length > 2;
 
 /** Rows of term cards: pairs, with any wide card on a row of its own. */
 function layoutRows(groups: TermGroup[]): TermGroup[][] {
@@ -140,6 +147,29 @@ function chunk<T>(items: T[], size: number): T[][] {
   return out;
 }
 
+/** A term's columns split into tables that fit the page, keeping each lender's
+ *  quotes together wherever they fit in one table. */
+function termTables(g: TermGroup): TermColumn[][] {
+  const tables: TermColumn[][] = [];
+  for (const cols of g.lenders.flatMap(q => chunk(lenderColumns(q), MAX_COLUMNS_PER_TABLE))) {
+    const last = tables[tables.length - 1];
+    if (last && last.length + cols.length <= MAX_COLUMNS_PER_TABLE) last.push(...cols);
+    else tables.push([...cols]);
+  }
+  return tables;
+}
+
+/** Neighbouring columns of the same lender, for the heading that spans them. */
+function lenderSpans(cols: TermColumn[]): { lender: number; span: number }[] {
+  const out: { lender: number; span: number }[] = [];
+  for (const c of cols) {
+    const last = out[out.length - 1];
+    if (last?.lender === c.lender) last.span += 1;
+    else out.push({ lender: c.lender, span: 1 });
+  }
+  return out;
+}
+
 // Grouped by exact month count — 18- and 24-month terms are distinct quotes.
 // Displayed in increasing term order (shortest term first).
 function groupByTerm(options: QuoteOption[]): TermGroup[] {
@@ -150,9 +180,15 @@ function groupByTerm(options: QuoteOption[]): TermGroup[] {
   for (const opt of sorted) {
     const months = opt.loan_term_months ?? 0;
     if (!termMap.has(months)) {
-      termMap.set(months, { termMonths: months, noBalloon: null, balloons: [] });
+      termMap.set(months, { termMonths: months, lenders: [] });
     }
-    const group = termMap.get(months)!;
+    const { lenders } = termMap.get(months)!;
+    const lender = opt.lender_index ?? 0;
+    let group = lenders.find(q => q.lender === lender);
+    if (!group) {
+      group = { lender, noBalloon: null, balloons: [] };
+      lenders.push(group);
+    }
     const hasBalloon = (opt.balloon_residual ?? 0) > 0;
     if (hasBalloon) {
       group.balloons.push(opt);
@@ -175,18 +211,17 @@ const TERM_ACCENTS = [
 ];
 
 // ── On-screen term block ────────────────────────────────────────────
-function TermBlock({ group, accent, isClientView, showInterestRate, showTotalInterest, showWeekly, assetDescription, paymentType, rangesFor }: { group: TermGroup; accent: string; isClientView: boolean; showInterestRate: boolean; showTotalInterest: boolean; showWeekly: boolean; assetDescription: string; paymentType: string; rangesFor: (opt: QuoteOption) => QuoteRanges }) {
+function TermBlock({ group, accent, isClientView, showInterestRate, showTotalInterest, showWeekly, assetDescription, paymentType, rangesFor, clientAmount, lenderName }: { group: TermGroup; accent: string; isClientView: boolean; showInterestRate: boolean; showTotalInterest: boolean; showWeekly: boolean; assetDescription: string; paymentType: string; rangesFor: (opt: QuoteOption) => QuoteRanges; clientAmount: (opt: QuoteOption) => number; lenderName: (index: number) => string }) {
   const { termMonths } = group;
   const cols = termColumns(group);
-  const wide = cols.length > 2;
+  const wide = isWide(group);
+  const comparing = group.lenders.length > 1;
 
   const renderColumn = (opt: QuoteOption | null) => {
     if (!opt) return null;
     const balloonPct = opt.lender_name.match(/([\d.]+)%\s*Balloon/);
     const balloonLabel = balloonPct ? `Balloon ${balloonPct[1]}%` : 'Balloon';
 
-    // Client sees: asset price - deposit + fees (no brokerage commission)
-    const clientLoanAmount = (opt.purchase_price ?? 0) - (opt.deposit ?? 0) + (opt.establishment_fee ?? 0) + (opt.application_fee ?? 0);
     const allUpRate = opt.client_interest_rate ?? computeAllUpRate(opt, paymentType);
     const ranges = rangesFor(opt);
 
@@ -202,7 +237,7 @@ function TermBlock({ group, accent, isClientView, showInterestRate, showTotalInt
           )}
           <Row
             label="Amount to be Financed"
-            value={<Money v={isClientView ? clientLoanAmount : opt.loan_amount} />}
+            value={<Money v={isClientView ? clientAmount(opt) : opt.loan_amount} />}
             color={accent}
           />
           <Row label="Term" value={`${termMonths} months`} color={accent} />
@@ -217,14 +252,14 @@ function TermBlock({ group, accent, isClientView, showInterestRate, showTotalInt
           {!isClientView && (
             <Row label="Rate of Interest" value={fmtPercent(opt.interest_rate)} color={accent} />
           )}
-          {allUpRate != null && (!isClientView || showInterestRate) && (
+          {(allUpRate != null || ranges.rate) && (!isClientView || showInterestRate) && (
             <Row label={isClientView ? 'Interest Rate' : 'All Up Interest Rate'} value={<Figure v={allUpRate} range={ranges.rate} percent />} wrap={!!ranges.rate} color={accent} />
           )}
           {showWeekly && (
             <Row label="Weekly Equivalent" value={<Figure v={opt.repayment_weekly} range={ranges.weekly} />} wrap={!!ranges.weekly} color={accent} />
           )}
           {(!isClientView || showTotalInterest) && (
-            <Row label="Total Interest (over term)" value={<Figure v={opt.total_interest} range={ranges.totalInterest} />} wrap={!!ranges.totalInterest} bold color={accent} />
+            <Row label="Total Interest (over term)" value={<Figure v={opt.total_interest} range={ranges.total_interest} />} wrap={!!ranges.total_interest} bold color={accent} />
           )}
 
         </div>
@@ -239,14 +274,32 @@ function TermBlock({ group, accent, isClientView, showInterestRate, showTotalInt
       </div>
       {/* Cells carry their own right/bottom rules (clipped at the card edge by
           the negative margin) so the grid still reads when balloons wrap. */}
+      {comparing ? (
+        // A column per lender, its quotes one under the other. As many columns as
+        // the page has room for: the client's is narrower than the desk's.
+        <div className="grid -mr-px -mb-px grid-cols-[repeat(auto-fit,minmax(min(100%,15rem),1fr))]">
+          {group.lenders.map(q => (
+            <div key={q.lender} className="p-4 border-r border-b border-border space-y-5">
+              <p className="text-[13.5px] font-bold text-foreground break-words">{lenderName(q.lender)}</p>
+              {lenderColumns(q).map(c => (
+                <div key={c.key}>
+                  <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wide mb-1 pb-2 border-b border-border">{c.head}</p>
+                  {renderColumn(c.opt)}
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      ) : (
       <div className={`grid -mr-px -mb-px grid-cols-1 ${cols.length > 1 ? 'sm:grid-cols-2' : ''} ${cols.length === 3 ? 'lg:grid-cols-3' : cols.length > 3 ? 'lg:grid-cols-4' : ''}`}>
         {cols.map(c => (
-          <div key={c.key} className={`p-4 border-r border-b border-border ${c.key === 'nb' ? '' : 'bg-muted/20'}`}>
+          <div key={c.key} className={`p-4 border-r border-b border-border ${c.opt === group.lenders[0].noBalloon ? '' : 'bg-muted/20'}`}>
             {cols.length > 1 && <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wide mb-3 pb-2 border-b border-border">{c.head}</p>}
             {renderColumn(c.opt)}
           </div>
         ))}
       </div>
+      )}
     </div>
   );
 }
@@ -264,11 +317,11 @@ function Row({ label, value, bold, color, wrap }: { label: string; value: ReactN
 }
 
 // Parse input_parameters to get fee details, asset description, and selected terms
-function parseInputParams(quoteSheet: QuoteSheet) {
+function parseInputParams(quoteSheet: QuoteSheet, lender = 0) {
   if (!quoteSheet.input_parameters) return null;
   try {
     // Legacy sheets stored terms in years — normalise to months on read.
-    const params = migrateQuoteParams(JSON.parse(quoteSheet.input_parameters));
+    const params = lenderInputs(migrateQuoteParams(JSON.parse(quoteSheet.input_parameters)), lender);
     const feeInputs: FeeOptionInputs = {
       establishment_fee: params.establishment_fee ?? 0, ppsr_fee: params.ppsr_fee ?? 0,
       origination_fee: params.origination_fee ?? 0, vir_fee: params.vir_fee ?? 0,
@@ -301,6 +354,10 @@ function parseInputParams(quoteSheet: QuoteSheet) {
       preferredTerm: (params.preferred_term as number | undefined) ?? null,
       preferredBalloon: (params.preferred_balloon as boolean | undefined) ?? false,
       preferredBalloonIndex: (params.preferred_balloon_index as number | undefined) ?? 0,
+      preferredLender: (params.preferred_lender as number | undefined) ?? 0,
+      lenders: lenderCount(params),
+      /** What the client is told a lender is called; staff see its name regardless. */
+      labelOf: (index: number, internal: boolean) => lenderLabel(params, index, internal),
       // Named only when the desk switched it on and picked one.
       lenderName: params.show_lender ? ((params.quote_lender_name as string | null | undefined)?.trim() || null) : null,
     };
@@ -326,7 +383,6 @@ export default function QuoteSheetComparison({
   const allTermGroups = groupByTerm(options);
   const parsedParams = parseInputParams(quoteSheet);
   const assetDescription = parsedParams?.assetDescription || 'Asset';
-  const feesFinanced = parsedParams?.feesFinanced ?? true;
   const selectedTerms = parsedParams?.selectedTerms;
   const paymentType = parsedParams?.paymentType ?? 'advance';
   const showInterestRate = parsedParams?.showInterestRate ?? false;
@@ -336,14 +392,25 @@ export default function QuoteSheetComparison({
   const preferredTerm = parsedParams?.preferredTerm ?? null;
   const preferredBalloon = parsedParams?.preferredBalloon ?? false;
   const preferredBalloonIndex = parsedParams?.preferredBalloonIndex ?? 0;
+  const preferredLender = parsedParams?.preferredLender ?? 0;
   const lenderName = parsedParams?.lenderName ?? null;
+
+  // Each lender's own fees and rate. A sheet that quotes one lender has one.
+  const quoted = Array.from({ length: parsedParams?.lenders ?? 0 }, (_, index) => ({
+    index,
+    params: parseInputParams(quoteSheet, index)!,
+    brokerage: options.find(o => (o.lender_index ?? 0) === index)?.brokerage ?? null,
+  }));
+  type Quoted = (typeof quoted)[number];
+  const comparing = quoted.length > 1;
+  const nameOf = (index: number) => parsedParams?.labelOf(index, !isClientView) ?? `Lender ${index + 1}`;
 
   // Client interest rate or computed all-up rate
   const rate = (opt: QuoteOption) => opt.client_interest_rate ?? computeAllUpRate(opt, paymentType);
   // Broker-configured ±$ — only ever on the client's copy.
   const rangeDelta = isClientView ? (parsedParams?.repaymentRange ?? null) : null;
-  const rangesFor = (opt: QuoteOption) => quoteRanges(opt, rangeDelta, rate(opt), {
-    brokerageFinanced: parsedParams?.brokerageFinanced ?? true,
+  const rangesFor = (opt: QuoteOption) => opt.ranges ?? quoteRanges(opt, rangeDelta, rate(opt), {
+    brokerageFinanced: quoted[opt.lender_index ?? 0]?.params.brokerageFinanced ?? true,
     balloonGstPercent: parsedParams?.balloonGstPercent ?? 0,
   });
 
@@ -351,6 +418,55 @@ export default function QuoteSheetComparison({
   const termGroups = (isClientView || isPdfExport) && selectedTerms
     ? allTermGroups.filter(g => selectedTerms.includes(g.termMonths))
     : allTermGroups;
+
+  // What the client is told is financed: price less deposit, plus the fees in the
+  // loan. Fees paid up front are listed on their own, and brokerage never shows.
+  const clientAmount = (opt: QuoteOption) => {
+    const upfront = quoted[opt.lender_index ?? 0]?.params.upfrontFees;
+    return (opt.purchase_price ?? 0) - (opt.deposit ?? 0) + (opt.establishment_fee ?? 0) + (opt.application_fee ?? 0)
+      - (upfront ? FEE_KEYS.reduce((sum, k) => sum + upfront[k], 0) : 0);
+  };
+
+  // ── Fee lines, shared by the PDF and the screen. A line shows when any of the
+  // lenders beside it has it; `value` null leaves that lender's cell a dash.
+  type FeeRow = { label: string; screen: string; value: (q: Quoted) => ReactNode | null; bold?: boolean };
+  const fee = (label: string, screen: string, amount: (q: Quoted) => number | null): FeeRow =>
+    ({ label, screen, value: q => { const v = amount(q); return v == null ? null : <Money v={v} />; } });
+  const charged = (key: FeeKey) => (q: Quoted) => q.params.upfrontFees[key] || null;
+
+  const upfrontLenders = quoted.filter(q => !q.params.feesFinanced);
+  const upfrontRows: FeeRow[] = [
+    fee('Loan establishment fee', 'Loan Establishment Fee', charged('establishment_fee')),
+    fee('PPSR', 'PPSR', charged('ppsr_fee')),
+    fee('Origination fee', 'Origination Fee', charged('origination_fee')),
+    fee('Vehicle inspection report', 'Vehicle Inspection Report', charged('vir_fee')),
+    { ...fee('Total fees', 'Total Fees', q => FEE_KEYS.reduce((sum, k) => sum + q.params.upfrontFees[k], 0)), bold: true },
+  ];
+  const summaryRows: FeeRow[] = [
+    fee('Loan establishment fee', 'Loan Establishment Fee', q => q.params.establishmentFee),
+    fee('PPSR', 'PPSR', q => q.params.ppsrFee),
+    fee('Origination fee', 'Origination Fee', q => q.params.originationFee),
+    fee('Vehicle inspection report', 'Vehicle Inspection Report', q => q.params.virFee),
+    { label: "Lender's rate", screen: "Lender's Rate", value: q => (q.params.interestRate != null ? fmtPercent(q.params.interestRate) : null) },
+    { label: 'Lender correction', screen: 'Lender Correction', value: q => (q.params.lenderCorrection !== 0 ? fmtCorrection(q.params.lenderCorrection) : null) },
+    { label: 'Brokerage %', screen: 'Brokerage %', value: q => (q.params.brokeragePercent != null ? `${Number(q.params.brokeragePercent).toFixed(2)}%` : null) },
+    { ...fee('Brokerage $', 'Brokerage $', q => q.brokerage), bold: true },
+  ];
+
+  /** On screen: one list of fees, or one per lender side by side. */
+  const feeLists = (lenders: Quoted[], feeRows: FeeRow[]) => (
+    <div className={comparing ? 'grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-5' : undefined}>
+      {lenders.map(q => (
+        <div key={q.index} className="space-y-2">
+          {comparing && <p className="text-[12.5px] font-bold text-foreground mb-1">{nameOf(q.index)}</p>}
+          {feeRows.map(r => {
+            const value = r.value(q);
+            return value == null ? null : <Row key={r.label} label={r.screen} value={value} bold={r.bold} />;
+          })}
+        </div>
+      ))}
+    </div>
+  );
 
   // Rows of 2 for the grid; a term quoting several balloons gets its own row.
   const rows = layoutRows(termGroups);
@@ -373,11 +489,9 @@ export default function QuoteSheetComparison({
     const serif = "'Instrument Serif', Georgia, 'Times New Roman', serif";
 
     const first = options[0];
-    const clientLoanAmt0 = (first.purchase_price ?? 0) - (first.deposit ?? 0)
-      + (first.establishment_fee ?? 0) + (first.application_fee ?? 0);
 
     // Primary option per group: no-balloon preferred
-    const prim = (g: TermGroup): QuoteOption => (g.noBalloon ?? g.balloons[0])!;
+    const prim = (g: TermGroup): QuoteOption => termColumns(g)[0].opt;
 
     // Recommended column: use is_recommended flag if set on any option
     // Preferred option (broker-selected term + balloon choice). Only surfaced
@@ -385,10 +499,11 @@ export default function QuoteSheetComparison({
     const preferredGroup = showPreferredOption && preferredTerm != null
       ? termGroups.find(g => g.termMonths === preferredTerm) ?? null
       : null;
-    const preferredOpt: QuoteOption | null = preferredGroup
+    const preferredQuotes = preferredGroup?.lenders.find(q => q.lender === preferredLender) ?? null;
+    const preferredOpt: QuoteOption | null = preferredQuotes
       ? (preferredBalloon
-          ? (preferredGroup.balloons[preferredBalloonIndex] ?? preferredGroup.balloons[0] ?? preferredGroup.noBalloon)
-          : (preferredGroup.noBalloon ?? preferredGroup.balloons[0] ?? null))
+          ? (preferredQuotes.balloons[preferredBalloonIndex] ?? preferredQuotes.balloons[0] ?? preferredQuotes.noBalloon)
+          : (preferredQuotes.noBalloon ?? preferredQuotes.balloons[0] ?? null))
       : null;
 
     // The preferred term takes precedence over any is_recommended flag.
@@ -411,13 +526,18 @@ export default function QuoteSheetComparison({
     const summaryCells: { label: string; value: ReactNode; gold?: boolean; wide?: boolean }[] = [
       ...(clientName ? [{ label: 'Client', value: clientName, wide: true }] : []),
       { label: 'Asset', value: assetDescription !== 'Asset' ? assetDescription : '—', wide: true },
-      ...(lenderName ? [{ label: 'Lender', value: lenderName, wide: true }] : []),
+      ...(comparing
+        ? [{ label: 'Lenders', value: `${quoted.length} compared` }]
+        : lenderName ? [{ label: 'Lender', value: lenderName, wide: true }] : []),
       // The client copy shows what they'll pay, not the price, deposit or balloon.
       ...(!isClientView ? [
         { label: 'Drive-away price', value: <Money v={first.purchase_price} /> },
         { label: 'Deposit', value: <Money v={first.deposit} /> },
       ] : []),
-      { label: 'Amount financed', value: <Money v={isClientView ? clientLoanAmt0 : first.loan_amount} />, gold: true },
+      // Lenders' fees differ, so a comparison gives each its own amount below.
+      ...(comparing ? [] : [
+        { label: 'Amount financed', value: <Money v={isClientView ? clientAmount(first) : first.loan_amount} />, gold: true },
+      ]),
       { label: 'Scenarios', value: `${shownOptionCount} Option${shownOptionCount !== 1 ? 's' : ''}` },
     ];
 
@@ -466,6 +586,53 @@ export default function QuoteSheetComparison({
       verticalAlign: 'middle',
       fontVariantNumeric: 'tabular-nums',
       whiteSpace: 'nowrap' as const,
+    };
+
+    // A rule down the page where one lender's columns end and the next begin.
+    const lenderRule = (cols: TermColumn[], c: TermColumn): CSSProperties => {
+      const at = cols.indexOf(c);
+      return at > 0 && cols[at - 1].lender !== c.lender ? { borderLeft: `1px solid ${hairline}` } : {};
+    };
+
+    /** Fees down, lenders across. */
+    const feeTable = (heading: string, tag: string, lenders: Quoted[], feeRows: FeeRow[]) => {
+      const labelWidth = comparing ? 32 : 70;
+      const shown = feeRows.filter(r => lenders.some(q => r.value(q) != null));
+      const strong: CSSProperties = { fontWeight: 600, color: ink, borderBottom: 'none', paddingTop: '10px' };
+      return (
+        <div style={{ marginTop: '16px' }} className="break-inside-avoid">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: '10px' }}>
+            <h3 style={{ fontFamily: sans, fontWeight: 700, fontSize: '13px', margin: 0, color: ink }}>{heading}</h3>
+            <span style={{ fontSize: '10px', color: muted, fontWeight: 500 }}>{tag}</span>
+          </div>
+          <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' as const }}>
+            <colgroup>
+              <col style={{ width: `${labelWidth}%` }} />
+              {lenders.map(q => <col key={q.index} style={{ width: `${(100 - labelWidth) / lenders.length}%` }} />)}
+            </colgroup>
+            {comparing && (
+              <thead>
+                <tr>
+                  <th style={{ borderBottom: `1px solid ${hairlineLight}` }} />
+                  {lenders.map(q => (
+                    <th key={q.index} style={{ ...val, fontWeight: 700, overflowWrap: 'anywhere' }}>{nameOf(q.index)}</th>
+                  ))}
+                </tr>
+              </thead>
+            )}
+            <tbody>
+              {shown.map(r => (
+                <tr key={r.label}>
+                  <td style={{ ...lbl, ...(r.bold ? { ...strong, textTransform: 'none', letterSpacing: '0' } : {}) }}>{r.label}</td>
+                  {lenders.map(q => (
+                    <td key={q.index} style={{ ...val, ...(r.bold ? strong : {}) }}>{r.value(q) ?? '—'}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
     };
 
     // 794px = 210mm at 96dpi. The PDF export adds 10mm top/bottom page margins,
@@ -641,21 +808,19 @@ export default function QuoteSheetComparison({
             const wide = isWide(g);
             // A wide card's tables all share one column count, so a second
             // table's figures line up under the first's.
-            const tables = chunk(cols, MAX_COLUMNS_PER_TABLE);
-            const perTable = Math.min(cols.length, MAX_COLUMNS_PER_TABLE);
+            const tables = termTables(g);
+            const perTable = Math.max(...tables.map(t => t.length));
             const labelWidth = !dual ? 50 : wide ? 22 : 34;
             const recommended = g.termMonths === recommendedMonths;
             const { accent } = TERM_ACCENTS[termGroups.indexOf(g) % TERM_ACCENTS.length];
-            const clientAmt = (o: QuoteOption) =>
-              (o.purchase_price ?? 0) - (o.deposit ?? 0) + (o.establishment_fee ?? 0) + (o.application_fee ?? 0);
-            const showRateRow = (!isClientView || showInterestRate) && cols.some(c => rate(c.opt) != null);
+            const showRateRow = (!isClientView || showInterestRate) && cols.some(c => rate(c.opt) != null || rangesFor(c.opt).rate);
 
             const tableRows: { label: string; bold?: boolean; wrap?: boolean; render: (o: QuoteOption) => ReactNode }[] = [
               ...(!isClientView ? [
                 { label: `${assetDescription} price`, render: (o: QuoteOption) => <Money v={o.purchase_price} /> },
                 { label: 'Deposit', render: (o: QuoteOption) => <Money v={o.deposit} /> },
               ] : []),
-              { label: 'Amount financed', render: o => <Money v={isClientView ? clientAmt(o) : o.loan_amount} /> },
+              { label: 'Amount financed', render: o => <Money v={isClientView ? clientAmount(o) : o.loan_amount} /> },
               ...(!isClientView ? [{ label: 'Balloon', render: (o: QuoteOption) => <Money v={o.balloon_residual ?? 0} /> }] : []),
               { label: 'Monthly repayment', bold: true, wrap: true, render: o => <Figure v={o.repayment_monthly} range={rangesFor(o).monthly} /> },
               ...(showWeekly
@@ -672,7 +837,7 @@ export default function QuoteSheetComparison({
                   }]
                 : []),
               ...((!isClientView || showTotalInterest)
-                ? [{ label: 'Total interest', bold: true, wrap: true, render: (o: QuoteOption) => <Figure v={o.total_interest} range={rangesFor(o).totalInterest} /> }]
+                ? [{ label: 'Total interest', bold: true, wrap: true, render: (o: QuoteOption) => <Figure v={o.total_interest} range={rangesFor(o).total_interest} /> }]
                 : []),
             ];
 
@@ -703,7 +868,7 @@ export default function QuoteSheetComparison({
                   </span>
                   {recommended && (
                     <span style={{ fontSize: '8px', color: gold, fontWeight: 700, letterSpacing: '0.08em', textTransform: 'uppercase' }}>
-                      Recommended
+                      Recommended{comparing && preferredGroup ? ` · ${nameOf(preferredLender)}` : ''}
                     </span>
                   )}
                 </div>
@@ -715,6 +880,26 @@ export default function QuoteSheetComparison({
                   </colgroup>
                   {dual && (
                     <thead>
+                      {comparing && (
+                        <tr>
+                          <th />
+                          {lenderSpans(cols).map((l, i) => (
+                            <th key={l.lender} colSpan={l.span} style={{
+                              textAlign: l.span > 1 ? 'center' : 'right',
+                              padding: '8px 10px 0',
+                              fontFamily: sans,
+                              fontSize: '11px',
+                              fontWeight: 700,
+                              color: ink,
+                              verticalAlign: 'bottom',
+                              overflowWrap: 'anywhere',
+                              ...(i > 0 ? { borderLeft: `1px solid ${hairline}` } : {}),
+                            }}>
+                              {nameOf(l.lender)}
+                            </th>
+                          ))}
+                        </tr>
+                      )}
                       <tr>
                         <th style={{ borderBottom: `1px solid ${hairlineLight}` }} />
                         {cols.map(c => (
@@ -729,6 +914,7 @@ export default function QuoteSheetComparison({
                             color: muted,
                             borderBottom: `1px solid ${hairlineLight}`,
                             verticalAlign: 'bottom',
+                            ...lenderRule(cols, c),
                           }}>
                             {c.head}
                           </th>
@@ -754,6 +940,7 @@ export default function QuoteSheetComparison({
                               ...(r.bold ? { fontWeight: 700 } : {}),
                               ...(r.wrap ? { whiteSpace: 'normal' as const } : {}),
                               ...(last ? { borderBottom: 'none' } : {}),
+                              ...lenderRule(cols, c),
                             }}>
                               {r.render(c.opt)}
                             </td>
@@ -775,9 +962,7 @@ export default function QuoteSheetComparison({
           const o = preferredOpt;
           const balloonAmt = o.balloon_residual ?? 0;
           const balloonLabel = balloonAmt > 0 ? balloonHead(o) : 'No Balloon';
-          const amtFin = isClientView
-            ? (o.purchase_price ?? 0) - (o.deposit ?? 0) + (o.establishment_fee ?? 0) + (o.application_fee ?? 0)
-            : o.loan_amount;
+          const amtFin = isClientView ? clientAmount(o) : o.loan_amount;
           const ranges = rangesFor(o);
           const monthly = <Figure v={o.repayment_monthly} range={ranges.monthly} />;
           // Third metric: balloon if present, else weekly, else total interest —
@@ -789,15 +974,17 @@ export default function QuoteSheetComparison({
               ? { label: 'Weekly Equivalent', value: <Figure v={o.repayment_weekly} range={ranges.weekly} /> }
               : isClientView && !showTotalInterest
               ? { label: 'Term', value: `${preferredGroup.termMonths} months` }
-              : { label: 'Total Interest', value: <Figure v={o.total_interest} range={ranges.totalInterest} /> };
+              : { label: 'Total Interest', value: <Figure v={o.total_interest} range={ranges.total_interest} /> };
           const metrics: { label: string; value: ReactNode }[] = [
             { label: 'Monthly Repayment', value: monthly },
             { label: isClientView ? 'Amount Financed' : 'Principal Financed', value: <Money v={amtFin} /> },
             thirdMetric,
           ];
           return (
-            <div className="break-inside-avoid" style={{
-              marginTop: '16px',
+            // The padding, not a margin, keeps the box clear of the edge when it is
+            // pushed to a fresh page — see the contact strip below.
+            <div className="break-inside-avoid" style={{ paddingTop: '16px' }}>
+            <div style={{
               background: navy,
               borderRadius: '8px',
               padding: '16px 18px',
@@ -810,7 +997,7 @@ export default function QuoteSheetComparison({
                 </span>
               </div>
               <div style={{ marginTop: '6px', fontSize: '18px', fontWeight: 700, fontFamily: serif, color: '#ffffff' }}>
-                {termLabel(preferredGroup.termMonths)} Term · {balloonLabel}
+                {comparing ? `${nameOf(preferredLender)} · ` : ''}{termLabel(preferredGroup.termMonths)} Term · {balloonLabel}
               </div>
               <div style={{ marginTop: '14px', display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '16px' }}>
                 {metrics.map((mt, i) => (
@@ -828,107 +1015,15 @@ export default function QuoteSheetComparison({
                 ))}
               </div>
             </div>
+            </div>
           );
         })()}
 
         {/* ── NON-FINANCED FEES ───────────────────────────────── */}
-        {!feesFinanced && parsedParams && (
-          <div style={{ marginTop: '16px' }} className="break-inside-avoid">
-            <div style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'baseline',
-              marginBottom: '10px',
-            }}>
-              <h3 style={{ fontFamily: sans, fontWeight: 700, fontSize: '13px', margin: 0, color: ink }}>
-                Fees payable — not financed
-              </h3>
-              <span style={{ fontSize: '10px', color: muted, fontWeight: 500 }}>
-                Charged separately
-              </span>
-            </div>
-            <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' as const }}>
-              <colgroup><col style={{ width: '70%' }} /><col style={{ width: '30%' }} /></colgroup>
-              <tbody>
-                {parsedParams.upfrontFees.establishment_fee != null && parsedParams.upfrontFees.establishment_fee > 0 && (
-                  <tr><td style={lbl}>Loan establishment fee</td><td style={val}><Money v={parsedParams.upfrontFees.establishment_fee} /></td></tr>
-                )}
-                {parsedParams.upfrontFees.ppsr_fee != null && parsedParams.upfrontFees.ppsr_fee > 0 && (
-                  <tr><td style={lbl}>PPSR</td><td style={val}><Money v={parsedParams.upfrontFees.ppsr_fee} /></td></tr>
-                )}
-                {parsedParams.upfrontFees.origination_fee != null && parsedParams.upfrontFees.origination_fee > 0 && (
-                  <tr><td style={lbl}>Origination fee</td><td style={val}><Money v={parsedParams.upfrontFees.origination_fee} /></td></tr>
-                )}
-                {parsedParams.upfrontFees.vir_fee != null && parsedParams.upfrontFees.vir_fee > 0 && (
-                  <tr><td style={lbl}>Vehicle inspection report</td><td style={val}><Money v={parsedParams.upfrontFees.vir_fee} /></td></tr>
-                )}
-                <tr>
-                  <td style={{ ...lbl, fontWeight: 600, color: ink, textTransform: 'none', letterSpacing: '0', borderBottom: 'none', paddingTop: '10px' }}>
-                    Total fees
-                  </td>
-                  <td style={{ ...val, fontWeight: 600, color: ink, borderBottom: 'none', paddingTop: '10px' }}>
-                    <Money v={(parsedParams.upfrontFees.establishment_fee ?? 0) + (parsedParams.upfrontFees.ppsr_fee ?? 0) + (parsedParams.upfrontFees.origination_fee ?? 0) + (parsedParams.upfrontFees.vir_fee ?? 0)} />
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        )}
+        {upfrontLenders.length > 0 && feeTable('Fees payable — not financed', 'Charged separately', upfrontLenders, upfrontRows)}
 
         {/* ── FEE & RATE SUMMARY — broker internal ────────────── */}
-        {parsedParams && !isClientView && (
-          <div style={{ marginTop: '16px' }} className="break-inside-avoid">
-            <div style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'baseline',
-              marginBottom: '10px',
-            }}>
-              <h3 style={{ fontFamily: sans, fontWeight: 700, fontSize: '13px', margin: 0, color: ink }}>
-                Fee &amp; rate summary
-              </h3>
-              <span style={{ fontSize: '10px', color: muted, fontWeight: 500 }}>
-                Internal
-              </span>
-            </div>
-            <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' as const }}>
-              <colgroup><col style={{ width: '70%' }} /><col style={{ width: '30%' }} /></colgroup>
-              <tbody>
-                {parsedParams.establishmentFee != null && (
-                  <tr><td style={lbl}>Loan establishment fee</td><td style={val}><Money v={parsedParams.establishmentFee} /></td></tr>
-                )}
-                {parsedParams.ppsrFee != null && (
-                  <tr><td style={lbl}>PPSR</td><td style={val}><Money v={parsedParams.ppsrFee} /></td></tr>
-                )}
-                {parsedParams.originationFee != null && (
-                  <tr><td style={lbl}>Origination fee</td><td style={val}><Money v={parsedParams.originationFee} /></td></tr>
-                )}
-                {parsedParams.virFee != null && (
-                  <tr><td style={lbl}>Vehicle inspection report</td><td style={val}><Money v={parsedParams.virFee} /></td></tr>
-                )}
-                {parsedParams.interestRate != null && (
-                  <tr><td style={lbl}>Lender's rate</td><td style={val}>{fmtPercent(parsedParams.interestRate)}</td></tr>
-                )}
-                {parsedParams.lenderCorrection !== 0 && (
-                  <tr><td style={lbl}>Lender correction</td><td style={val}>{fmtCorrection(parsedParams.lenderCorrection)}</td></tr>
-                )}
-                {parsedParams.brokeragePercent != null && (
-                  <tr><td style={lbl}>Brokerage %</td><td style={val}>{Number(parsedParams.brokeragePercent).toFixed(2)}%</td></tr>
-                )}
-                {options[0]?.brokerage != null && (
-                  <tr>
-                    <td style={{ ...lbl, fontWeight: 600, color: ink, textTransform: 'none', letterSpacing: '0', borderBottom: 'none', paddingTop: '10px' }}>
-                      Brokerage $
-                    </td>
-                    <td style={{ ...val, fontWeight: 600, color: ink, borderBottom: 'none', paddingTop: '10px' }}>
-                      <Money v={options[0].brokerage} />
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        )}
+        {quoted.length > 0 && !isClientView && feeTable('Fee & rate summary', 'Internal', quoted, summaryRows)}
 
         {/* ── WHY CHOOSE XPRESS ───────────────────────────────── */}
         <div className="break-inside-avoid" style={{
@@ -1026,7 +1121,7 @@ export default function QuoteSheetComparison({
       {quoteSheet.title && (
         <h3 className="text-lg font-bold text-foreground tracking-tight">{quoteSheet.title}</h3>
       )}
-      {lenderName && (
+      {lenderName && !comparing && (
         <p className="text-[13px] text-muted-foreground">
           Lender <span className="font-semibold text-foreground">{lenderName}</span>
         </p>
@@ -1039,7 +1134,7 @@ export default function QuoteSheetComparison({
             {row.map(group => {
               const { accent } = TERM_ACCENTS[termGroups.indexOf(group) % TERM_ACCENTS.length];
               return (
-                <TermBlock key={group.termMonths} group={group} accent={accent} isClientView={isClientView} showInterestRate={showInterestRate} showTotalInterest={showTotalInterest} showWeekly={showWeekly} assetDescription={assetDescription} paymentType={paymentType} rangesFor={rangesFor} />
+                <TermBlock key={group.termMonths} group={group} accent={accent} isClientView={isClientView} showInterestRate={showInterestRate} showTotalInterest={showTotalInterest} showWeekly={showWeekly} assetDescription={assetDescription} paymentType={paymentType} rangesFor={rangesFor} clientAmount={clientAmount} lenderName={nameOf} />
               );
             })}
           </div>
@@ -1047,57 +1142,22 @@ export default function QuoteSheetComparison({
       </div>
 
       {/* Non-financed fees notice (on-screen, client view) */}
-      {!feesFinanced && isClientView && parsedParams && (
+      {isClientView && upfrontLenders.length > 0 && (
         <div className="border border-warning/30 bg-warning/5 rounded-lg p-4 space-y-2 break-inside-avoid mt-4">
           <p className="text-[12px] font-semibold text-warning uppercase tracking-wide mb-2">Fees Payable (Not Financed)</p>
           <p className="text-[11px] text-muted-foreground mb-3">These fees are charged separately and are not included in the loan amount.</p>
-          {parsedParams.upfrontFees.establishment_fee != null && parsedParams.upfrontFees.establishment_fee > 0 && (
-            <Row label="Loan Establishment Fee" value={<Money v={parsedParams.upfrontFees.establishment_fee} />} />
-          )}
-          {parsedParams.upfrontFees.ppsr_fee != null && parsedParams.upfrontFees.ppsr_fee > 0 && (
-            <Row label="PPSR" value={<Money v={parsedParams.upfrontFees.ppsr_fee} />} />
-          )}
-          {parsedParams.upfrontFees.origination_fee != null && parsedParams.upfrontFees.origination_fee > 0 && (
-            <Row label="Origination Fee" value={<Money v={parsedParams.upfrontFees.origination_fee} />} />
-          )}
-          {parsedParams.upfrontFees.vir_fee != null && parsedParams.upfrontFees.vir_fee > 0 && (
-            <Row label="Vehicle Inspection Report" value={<Money v={parsedParams.upfrontFees.vir_fee} />} />
-          )}
-          <Row label="Total Fees" value={<Money v={(parsedParams.upfrontFees.establishment_fee ?? 0) + (parsedParams.upfrontFees.ppsr_fee ?? 0) + (parsedParams.upfrontFees.origination_fee ?? 0) + (parsedParams.upfrontFees.vir_fee ?? 0)} />} bold />
+          {feeLists(upfrontLenders, upfrontRows)}
         </div>
       )}
 
       {/* Fee summary (broker view only) */}
-      {parsedParams && !isClientView && (
+      {quoted.length > 0 && !isClientView && (
         <div className="border border-border bg-muted/30 rounded-lg p-4 space-y-2 break-inside-avoid mt-4">
           <p className="text-[12px] font-semibold text-foreground uppercase tracking-wide mb-3">
             Fee Summary
-            {!feesFinanced && <span className="ml-2 text-warning">(Fees Not Financed)</span>}
+            {!comparing && upfrontLenders.length > 0 && <span className="ml-2 text-warning">(Fees Not Financed)</span>}
           </p>
-          {parsedParams.establishmentFee != null && (
-            <Row label="Loan Establishment Fee" value={<Money v={parsedParams.establishmentFee} />} />
-          )}
-          {parsedParams.ppsrFee != null && (
-            <Row label="PPSR" value={<Money v={parsedParams.ppsrFee} />} />
-          )}
-          {parsedParams.originationFee != null && (
-            <Row label="Origination Fee" value={<Money v={parsedParams.originationFee} />} />
-          )}
-          {parsedParams.virFee != null && (
-            <Row label="Vehicle Inspection Report" value={<Money v={parsedParams.virFee} />} />
-          )}
-          {parsedParams.interestRate != null && (
-            <Row label="Lender's Rate" value={fmtPercent(parsedParams.interestRate)} />
-          )}
-          {parsedParams.lenderCorrection !== 0 && (
-            <Row label="Lender Correction" value={fmtCorrection(parsedParams.lenderCorrection)} />
-          )}
-          {parsedParams.brokeragePercent != null && (
-            <Row label="Brokerage %" value={`${Number(parsedParams.brokeragePercent).toFixed(2)}%`} />
-          )}
-          {options[0]?.brokerage != null && (
-            <Row label="Brokerage $" value={<Money v={options[0].brokerage} />} bold />
-          )}
+          {feeLists(quoted, summaryRows)}
         </div>
       )}
 

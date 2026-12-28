@@ -1,12 +1,32 @@
 from __future__ import annotations
 
+import json
 from datetime import datetime
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
+
+# Lenders one client quote can compare. Keep in step with MAX_QUOTE_LENDERS in
+# frontend/src/lib/quoteLenders.ts.
+MAX_QUOTE_LENDERS = 4
+
+
+def _check_lender_count(raw: Optional[str]) -> Optional[str]:
+    try:
+        params = json.loads(raw) if raw else {}
+    except ValueError:
+        return raw  # unreadable parameters are dealt with where they are read
+    extra = params.get("extra_lenders") if isinstance(params, dict) else None
+    if isinstance(extra, list) and len(extra) > MAX_QUOTE_LENDERS - 1:
+        raise ValueError(f"A quote sheet can compare up to {MAX_QUOTE_LENDERS} lenders")
+    return raw
+
+
+InputParameters = Annotated[Optional[str], AfterValidator(_check_lender_count)]
 
 
 class QuoteOptionCreate(BaseModel):
+    lender_index: int = Field(default=0, ge=0, lt=MAX_QUOTE_LENDERS)
     lender_name: str
     lender_product: Optional[str] = None
     sort_order: int = 0
@@ -34,6 +54,7 @@ class QuoteOptionCreate(BaseModel):
 
 
 class QuoteOptionUpdate(BaseModel):
+    lender_index: Optional[int] = Field(default=None, ge=0, lt=MAX_QUOTE_LENDERS)
     lender_name: Optional[str] = None
     lender_product: Optional[str] = None
     sort_order: Optional[int] = None
@@ -63,6 +84,7 @@ class QuoteOptionUpdate(BaseModel):
 class QuoteOptionOut(BaseModel):
     id: str
     quote_sheet_id: str
+    lender_index: int = 0
     sort_order: int
     is_recommended: bool
     lender_name: str
@@ -98,7 +120,7 @@ class QuoteSheetCreate(BaseModel):
     # structure priced from the lender's side, locked in on invoice).
     sheet_type: Literal["client_quote", "lender_pricing"] = "client_quote"
     broker_notes: Optional[str] = None
-    input_parameters: Optional[str] = None  # JSON string of shared inputs
+    input_parameters: InputParameters = None  # JSON string of shared inputs
     options: list[QuoteOptionCreate] = []
     recipient_name: Optional[str] = None
     recipient_email: Optional[str] = None
@@ -112,10 +134,12 @@ class QuoteSheetUpdate(BaseModel):
     title: Optional[str] = None
     status: Optional[str] = None
     broker_notes: Optional[str] = None
-    input_parameters: Optional[str] = None
+    input_parameters: InputParameters = None
     recipient_name: Optional[str] = None
     recipient_email: Optional[str] = None
     lender_id: Optional[str] = None
+    # When given, replaces every option on the sheet in the same save.
+    options: Optional[list[QuoteOptionCreate]] = None
 
 
 class QuoteSheetLinkApplication(BaseModel):

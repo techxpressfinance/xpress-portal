@@ -109,7 +109,12 @@ class QuoteOption(Base):
     sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     is_recommended: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
-    # Lender info
+    # Which of the sheet's lenders this quotes, by position (0 = the first). The
+    # lenders' names live in input_parameters, where the desk's choice to show
+    # them does too — see services/quote_display.lender_labels.
+    lender_index: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+
+    # The scenario's label ("5 Year (30% Balloon)"), whatever its name says
     lender_name: Mapped[str] = mapped_column(String(200), nullable=False)
     lender_product: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
 

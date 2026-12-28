@@ -1590,9 +1590,22 @@ export interface TaskListItem {
 export const QUOTE_SHEET_STATUSES = ['draft', 'sent'] as const;
 export type QuoteSheetStatus = (typeof QUOTE_SHEET_STATUSES)[number];
 
+export interface FigureRange { lo: number; hi: number }
+
+/** The low and high of each figure that follows from the repayment. */
+export interface QuoteRanges {
+  monthly: FigureRange | null;
+  weekly: FigureRange | null;
+  total_interest: FigureRange | null;
+  /** Percent, like the stored client_interest_rate. */
+  rate: FigureRange | null;
+}
+
 export interface QuoteOption {
   id: string;
   quote_sheet_id: string;
+  /** Which of the sheet's lenders this quotes, by position (lib/quoteLenders.ts). */
+  lender_index: number;
   sort_order: number;
   is_recommended: boolean;
   lender_name: string;
@@ -1618,6 +1631,8 @@ export interface QuoteOption {
   features: string | null;
   notes: string | null;
   created_at: string;
+  /** Sent to a client in place of the exact figures when the quote shows a range. */
+  ranges?: QuoteRanges;
 }
 
 export const FACILITY_TYPES = ['chattel', 'hp', 'lease'] as const;
@@ -1674,7 +1689,20 @@ export interface QuoteInputParameters {
   show_lender?: boolean;               // name the lender on the client quote (default: hidden)
   quote_lender_id?: string | null;     // lender book entry, when chosen from it
   quote_lender_name?: string | null;   // the name as printed — kept so clients never need the lender book
+  // Further lenders compared on the same quote. The first lender's figures are
+  // the ones above (lib/quoteLenders.ts).
+  extra_lenders?: QuoteLenderInputs[];
+  preferred_lender?: number;           // whose quote the preferred option is (0 = the first lender)
 }
+
+/** The part of a quote's inputs that belongs to one lender. */
+export type QuoteLenderInputs = Pick<QuoteInputParameters,
+  | 'quote_lender_id' | 'quote_lender_name'
+  | 'interest_rate' | 'brokerage_percent' | 'brokerage_amount' | 'gst_on_brokerage' | 'brokerage_financed' | 'lender_correction'
+  | 'establishment_fee' | 'ppsr_fee' | 'origination_fee' | 'vir_fee' | 'monthly_account_fee'
+  | 'fees_financed' | 'fee_financed' | 'fee_gst_inclusive'
+  | 'balloon_on_total_price' | 'balloon_percentages' | 'balloon_amounts' | 'extra_balloons'
+>;
 
 export const QUOTE_SHEET_TYPES = ['client_quote', 'lender_pricing'] as const;
 export type QuoteSheetType = (typeof QUOTE_SHEET_TYPES)[number];

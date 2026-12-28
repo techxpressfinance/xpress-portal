@@ -7,6 +7,7 @@ def serialize_quote_option(opt: QuoteOption) -> dict:
     return {
         "id": opt.id,
         "quote_sheet_id": opt.quote_sheet_id,
+        "lender_index": opt.lender_index,
         "sort_order": opt.sort_order,
         "is_recommended": opt.is_recommended,
         "lender_name": opt.lender_name,
