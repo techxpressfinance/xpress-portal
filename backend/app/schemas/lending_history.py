@@ -90,6 +90,20 @@ class ContractClosure(BaseModel):
     ended_on: Optional[date] = None
 
 
+class AssetStrikeOff(BaseModel):
+    """One asset sold or liquidated off a loan that carries on over the rest."""
+
+    kind: Literal["vin", "serial"]
+    identifier: str = Field(min_length=1, max_length=200)
+    outcome: Literal["sold", "liquidated"]
+    # The desk picks the day and enters the payment (0 if nothing came in).
+    released_on: date
+    amount_received: float = Field(ge=0, le=1_000_000_000, allow_inf_nan=False)
+    # The line of the loan's asset details that goes with it, if any.
+    asset_description: Optional[str] = Field(default=None, max_length=2000)
+    notes: Optional[str] = Field(default=None, max_length=2000)
+
+
 class PreviousContractClosure(ContractClosure):
     line_id: str = Field(min_length=1, max_length=36)
 

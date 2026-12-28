@@ -29,17 +29,17 @@ CLOSURE_STATUSES: dict[str, str] = {
 }
 
 
-def _clean(value: Optional[str]) -> str:
+def clean(value: Optional[str]) -> str:
     return "".join((value or "").split()).upper()
 
 
 def vins_of(value: Optional[str]) -> set[str]:
-    return {v for v in (_clean(line) for line in (value or "").splitlines()) if v}
+    return {v for v in (clean(line) for line in (value or "").splitlines()) if v}
 
 
 def ppsr_of(value: Optional[str]) -> set[str]:
     """A loan over several assets can carry a charge for each, comma separated."""
-    return {c for c in (_clean(part) for part in (value or "").split(",")) if c}
+    return {c for c in (clean(part) for part in (value or "").split(",")) if c}
 
 
 def asset_ids_of(vin: Optional[str], serial_numbers: Optional[str]) -> set[str]:
@@ -51,6 +51,12 @@ def asset_ids_of(vin: Optional[str], serial_numbers: Optional[str]) -> set[str]:
 
 def identifiers(entry: LendingHistoryEntry) -> tuple[set[str], set[str]]:
     return asset_ids_of(entry.vin, entry.serial_numbers), ppsr_of(entry.ppsr_charge_number)
+
+
+def struck_off(entry: LendingHistoryEntry) -> set[str]:
+    """Assets sold off this contract (services/asset_release.py), labelled the
+    same way. They are no longer on it, and free for another."""
+    return {f"{'VIN' if r.kind == 'vin' else 'Serial'} {clean(r.identifier)}" for r in entry.asset_releases}
 
 
 def holder_label(entry: LendingHistoryEntry) -> str:
@@ -143,14 +149,15 @@ def ended_at(day: date) -> datetime:
     return datetime.combine(day, time(12, 0), tzinfo=timezone.utc)
 
 
-def check_end_date(entry: LendingHistoryEntry, day: Optional[date]) -> Optional[str]:
-    """Why ``day`` can't be the date this contract ended, or None if it can."""
+def check_end_date(entry: LendingHistoryEntry, day: Optional[date], what: str = "end date") -> Optional[str]:
+    """Why ``day`` can't be the date this contract ended (or one of its assets
+    was sold), or None if it can."""
     if day is None:
         return None
     if day > datetime.now(timezone.utc).date() + timedelta(days=1):  # a day's grace for time zones
-        return "The end date can't be in the future"
+        return f"The {what} can't be in the future"
     if entry.start_date and day < entry.start_date:
-        return "The end date can't be before the loan started"
+        return f"The {what} can't be before the loan started"
     return None
 
 

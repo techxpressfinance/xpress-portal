@@ -242,3 +242,165 @@ def test_old_closure_reads_date_not_set():
         # Entering the real day sets it — even the same calendar day as the click.
         sched = tc.patch(f"{sched_url}/lines/{old_id}", json={"ended_on": "2026-12-21"}, headers=h).json()
         assert _row(sched, "Westpac")[1]["closure"]["closed_at"].startswith("2026-12-21")
+
+
+# ── One asset sold off a loan that carries on ────────────────────────
+
+TRUCK, TRAILER, OTHER = "1FTFW1ET5DFC10312", "1HGCM82633A004352", "6T1BF3EK5CX000001"
+
+
+def _strike(tc, h, contact_id, line, **over):
+    body = {"kind": "vin", "identifier": TRUCK, "outcome": "sold", "released_on": "2025-06-30", "amount_received": 42500.5} | over
+    return tc.post(f"/api/commitment-schedules/contact/{contact_id}/lines/{line['id']}/releases", json=body, headers=h)
+
+
+def _three_assets(tc, h, contact_id, **over):
+    body = {"lender_name": "Fleet Bank", "amount": 200000, "repayment_amount": 4000, "start_date": "2024-01-10",
+            "vin": f"{TRUCK}\n{TRAILER}", "serial_numbers": "HULL-9", "identifier_notes": "boat, dealer",
+            "asset_description": "Kenworth truck\nKrueger trailer\nQuintrex boat"} | over
+    res = tc.post(f"/api/commitment-schedules/contact/{contact_id}/lines", json=body, headers=h)
+    assert res.status_code == 201, res.text
+    return _row(res.json(), body["lender_name"])[1]
+
+
+def test_striking_one_vin_off_keeps_the_loan_running():
+    h, contact_id = _setup()
+    base = f"/api/commitment-schedules/contact/{contact_id}"
+    with TestClient(app) as tc:
+        line = _three_assets(tc, h, contact_id)
+        res = _strike(tc, h, contact_id, line, asset_description="Kenworth truck", notes=" auction ")
+        assert res.status_code == 201, res.text
+        status, row = _row(res.json(), "Fleet Bank")
+        assert status == "running" and row["vin"] == f"{TRAILER}\nHULL-9"
+        assert row["asset_description"] == "Krueger trailer\nQuintrex boat"
+        assert (row["amount"], row["monthly_repayment"], res.json()["totals"]["amount"]) == (200000, 4000, 200000)
+        [rel] = row["releases"]
+        assert (rel["identifier"], rel["label"], rel["released_on"], rel["amount_received"], rel["notes"]) == (
+            TRUCK, "Sold", "2025-06-30", 42500.5, "auction")
+        assert row["released_assets"] == f"Kenworth truck · VIN {TRUCK} — Sold 30/06/2025, $42,500.50 received"
+
+        # A serial number goes the same way; the last asset doesn't.
+        res = _strike(tc, h, contact_id, line, kind="serial", identifier="hull-9", outcome="liquidated", amount_received=0)
+        assert res.status_code == 201, res.text
+        assert _row(res.json(), "Fleet Bank")[1]["vin"] == TRAILER
+        res = _strike(tc, h, contact_id, line, identifier=TRAILER)
+        assert res.status_code == 400 and "only asset left" in res.json()["detail"]
+
+        # Typing it back in through the form is refused; undo restores it whole.
+        res = tc.patch(f"{base}/lines/{line['id']}", json={"vin": f"{TRAILER}\n{TRUCK}"}, headers=h)
+        assert res.status_code == 400 and "Undo" in res.json()["detail"]
+        res = tc.delete(f"{base}/lines/{line['id']}/releases/{rel['id']}", headers=h)
+        assert res.status_code == 200, res.text
+        row = _row(res.json(), "Fleet Bank")[1]
+        assert row["edit"]["vin"] == f"{TRAILER}\n{TRUCK}" and "Kenworth truck" in row["asset_description"]
+        assert [r["identifier"] for r in row["releases"]] == ["HULL-9"]
+        assert tc.delete(f"{base}/lines/{line['id']}/releases/{rel['id']}", headers=h).status_code == 404
+
+        # The line can still be removed, taking its record with it.
+        assert tc.delete(f"{base}/lines/{line['id']}", headers=h).status_code == 200
+
+
+def test_strike_off_refusals():
+    h, contact_id = _setup()
+    outsider, _ = _setup()
+    with TestClient(app) as tc:
+        line = _three_assets(tc, h, contact_id)
+        for over, code, said in (
+            ({"identifier": OTHER}, 400, "not on this loan"),
+            ({"released_on": "2023-01-01"}, 400, "sale date can't be before the loan started"),
+            ({"released_on": "2999-01-01"}, 400, "sale date can't be in the future"),
+            ({"asset_description": "Something else"}, 400, "asset details are not on this loan"),
+            ({"amount_received": -1}, 422, ""), ({"amount_received": None}, 422, ""), ({"released_on": None}, 422, ""),
+        ):
+            res = _strike(tc, h, contact_id, line, **over)
+            assert res.status_code == code and said in str(res.json()["detail"]), (over, res.text)
+        assert _strike(tc, outsider, contact_id, line).status_code == 404
+        sched = tc.get(f"/api/commitment-schedules/contact/{contact_id}", headers=h).json()
+        assert _row(sched, "Fleet Bank")[1]["edit"]["vin"] == f"{TRUCK}\n{TRAILER}" and not _row(sched, "Fleet Bank")[1]["releases"]
+
+        tc.patch(f"/api/commitment-schedules/contact/{contact_id}/lines/{line['id']}",
+                 json={"contract_status": "paid_off", "ended_on": "2025-01-31"}, headers=h)
+        res = _strike(tc, h, contact_id, line)
+        assert res.status_code == 400 and "closed" in res.json()["detail"]
+
+
+def test_a_struck_off_vin_is_free_but_still_traceable():
+    h, contact_id = _setup()
+    base = f"/api/commitment-schedules/contact/{contact_id}"
+    with TestClient(app) as tc:
+        line = _three_assets(tc, h, contact_id)
+        buyer = {"lender_name": "Buyer Bank", "amount": 60000, "vin": TRUCK}
+        assert tc.post(f"{base}/lines", json=buyer, headers=h).status_code == 409
+        row = _row(_strike(tc, h, contact_id, line).json(), "Fleet Bank")[1]
+
+        found = tc.get("/api/vin-check", params={"vin": TRUCK}, headers=h).json()
+        assert any("Fleet Bank · sold 30/06/2025" in m["detail"] for m in found["matches"]), found
+
+        res = tc.post(f"{base}/lines", json=buyer, headers=h)
+        assert res.status_code == 201, res.text
+        assert not _row(res.json(), "Buyer Bank")[1]["duplicates"]
+        # It can't go back while it is on the buyer's loan.
+        res = tc.delete(f"{base}/lines/{line['id']}/releases/{row['releases'][0]['id']}", headers=h)
+        assert res.status_code == 409 and "Buyer Bank" in res.json()["detail"]
+        sched = tc.get(base, headers=h).json()
+        assert _row(sched, "Fleet Bank")[1]["edit"]["vin"] == TRAILER
+
+
+def test_struck_off_assets_in_the_download():
+    import io
+    from openpyxl import load_workbook
+
+    h, contact_id = _setup()
+    with TestClient(app) as tc:
+        _strike(tc, h, contact_id, _three_assets(tc, h, contact_id))
+
+        def text(**params):
+            res = tc.get(f"/api/commitment-schedules/contact/{contact_id}/xlsx", params=params, headers=h)
+            assert res.status_code == 200
+            return str([c.value for r in load_workbook(io.BytesIO(res.content)).active for c in r if c.value])
+
+        plain = text()
+        assert TRUCK not in plain and TRAILER in plain
+        assert "$42,500.50 received" in text(columns="lender_name,vin,released_assets")
+
+
+def test_importers_know_a_struck_off_vin():
+    from app.models.lending_history_entry import LendingHistoryEntry
+    from app.services.loan_sheet_import import _in_portal
+    from app.services.ppsr_certificate import SOLD_OFF, _loan_for, fill
+
+    h, contact_id = _setup()
+    with TestClient(app) as tc:
+        line = _three_assets(tc, h, contact_id)
+        _strike(tc, h, contact_id, line)
+    db = SessionLocal()
+    try:
+        entry = db.get(LendingHistoryEntry, line["id"])
+        sheet = {"identifier": None, "vin": TRUCK, "amount": 1, "start_date": None, "repayment_amount": None}
+        assert _in_portal(sheet, [entry], contact_id) == [(entry, SOLD_OFF)]
+        assert _loan_for({}, set(), {TRUCK}, [entry]) == (entry, SOLD_OFF)
+        entry.vin = None
+        fill(entry, {"ppsr_charge_number": "202403150000129", "vin": TRUCK})
+        assert entry.vin is None
+    finally:
+        db.rollback()
+        db.close()
+
+
+def test_a_loan_moves_between_ours_and_other_brokers():
+    h, contact_id = _setup()
+    base = f"/api/commitment-schedules/contact/{contact_id}/lines"
+
+    def section(sched):
+        return next(s["key"] for s in sched["sections"] if s["rows"])
+
+    with TestClient(app) as tc:
+        # Added straight into our own section, though no application stands behind it.
+        sched = tc.post(base, json={"lender_name": "Bank", "amount": 100, "arranged_by_us": True}, headers=h).json()
+        assert section(sched) == "ours"
+        line = _row(sched, "Bank")[1]
+        sched = tc.patch(f"{base}/{line['id']}", json={"other_broker_name": "Someone Else"}, headers=h).json()
+        for ours, key in ((False, "other"), (True, "ours")):
+            sched = tc.patch(f"{base}/{line['id']}", json={"arranged_by_us": ours}, headers=h).json()
+            row = _row(sched, "Bank")[1]
+            assert section(sched) == key and row["edit"]["other_broker_name"] == "Someone Else" and sched["totals"]["amount"] == 100

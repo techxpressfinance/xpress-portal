@@ -73,7 +73,7 @@ CLEAR = frozenset({
     "direct_messages", "document_requests", "documents", "entity_notes", "external_referrals",
     "lead_stage_placements", "leads", "ledger_audit_events", "ledger_deal_shares", "ledger_deals", "ledger_grants",
     "ledger_invoices", "ledger_months", "ledger_payees", "ledger_payments", "ledger_receipts", "ledger_settings",
-    "lender_submissions", "lending_guarantors", "lending_history_entries", "loan_applicants", "loan_applications", "notification_outbox",
+    "lender_submissions", "lending_asset_releases", "lending_guarantors", "lending_history_entries", "loan_applicants", "loan_applications", "notification_outbox",
     "notifications", "organization_addresses", "organizations", "quote_options", "quote_sheets", "referrals",
     "service_request_attachments", "service_request_brokers", "service_request_checklist_items",
     "service_request_notes", "service_request_orders", "service_requests", "settled_deal_parties",

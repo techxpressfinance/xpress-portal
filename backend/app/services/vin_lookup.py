@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from app.models.arrears import ArrearsRecord
 from app.models.contact import Contact, Organization
 from app.models.lending_history_entry import LendingHistoryEntry
+from app.models.lending_asset_release import LendingAssetRelease
 from app.models.loan_application import APPLICANT_TYPE_COMPANY, LoanApplication
 from app.models.tax_invoice import TaxInvoice
 from app.services import contract_registry
@@ -112,6 +113,20 @@ def find(
         out.append({
             "kind": "commitment", "id": line.id, "application_id": line.application_id, "name": name,
             "detail": f"Commitment schedule · {line.lender_name}{f' · {closed.lower()}' if closed else ''}",
+            "href": href,
+        })
+
+    # Sold off a loan that carries on: no longer on it, but still its history.
+    for rel in db.query(LendingAssetRelease).filter(
+        LendingAssetRelease.tenant_id == tenant_id, LendingAssetRelease.kind == "vin", LendingAssetRelease.identifier.ilike(like),
+    ).all():
+        line = rel.entry
+        if normalise(rel.identifier) != vin or skip("commitment", line.id, line.application_id):
+            continue
+        name, href = _holder(db, line.contact_id, line.organization_id)
+        out.append({
+            "kind": "commitment", "id": line.id, "application_id": line.application_id, "name": name,
+            "detail": f"Commitment schedule · {line.lender_name} · {rel.outcome} {rel.released_on.strftime('%d/%m/%Y')}",
             "href": href,
         })
     return out

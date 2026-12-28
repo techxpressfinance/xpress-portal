@@ -685,6 +685,8 @@ def _in_portal(loan: dict, entries: list[LendingHistoryEntry], holder_id: str) -
             out.append((e, "same contract no."))
         elif vins & registry.vins_of(e.vin):
             out.append((e, "same VIN"))
+        elif {f"VIN {v}" for v in vins} & registry.struck_off(e):
+            out.append((e, "same VIN, since sold off that loan"))
         elif here and loan["amount"] is not None and abs((e.amount or 0) - loan["amount"]) < 1:
             started = e.start_date.isoformat() if e.start_date else None
             if loan["start_date"] and started == loan["start_date"]:

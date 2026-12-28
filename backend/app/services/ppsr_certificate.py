@@ -377,6 +377,9 @@ def _someone_else(grantors: list[dict], holder) -> Optional[str]:
     return ", ".join(f"{g.get('org_name') or 'a company'} ({g.get('org_id_type') or 'no.'} {n})" for n, g in theirs)
 
 
+SOLD_OFF = "same VIN, since sold off that loan"
+
+
 def _loan_for(line: dict, charge: set[str], vins: set[str],
               loans: list[LendingHistoryEntry]) -> tuple[Optional[LendingHistoryEntry], str]:
     """The client's loan this registration belongs to, by the surest sign there is."""
@@ -386,6 +389,9 @@ def _loan_for(line: dict, charge: set[str], vins: set[str],
     for e in loans:
         if vins & registry.vins_of(e.vin):
             return e, "same VIN"
+    for e in loans:
+        if {f"VIN {v}" for v in vins} & registry.struck_off(e):
+            return e, SOLD_OFF
     for e in loans:
         if _same_deal(line, e):
             return e, "same lender, settled around then"
@@ -426,6 +432,9 @@ def annotate(db: Session, lines: list[dict], holder, tenant_id: str) -> list[dic
         if entry.closure_status:
             line["include"] = False
             line["issues"].append({"text": "That loan is closed", "field": "line_id", "value": None})
+        elif why == SOLD_OFF:
+            line["include"] = False
+            line["issues"].append({"text": "That asset was struck off the loan, so its charge shouldn't be needed", "field": "line_id", "value": None})
         elif why.startswith("same lender"):
             line["include"] = False
             line["issues"].append({"text": "Matched on lender and date only — tick it if this is the right loan", "field": "line_id", "value": None})
@@ -467,6 +476,7 @@ def fill(entry: LendingHistoryEntry, values: dict) -> bool:
         entry.ppsr_change_number = _joined(entry.ppsr_change_number, change, "change number")
     entry.ppsr_organisation_identifier = _joined(
         entry.ppsr_organisation_identifier, (values.get("ppsr_organisation_identifier") or "").strip(), "organisation identifier")
-    entry.vin = entry.vin or values.get("vin")
+    if not registry.asset_ids_of(values.get("vin"), None) & registry.struck_off(entry):
+        entry.vin = entry.vin or values.get("vin")
     entry.asset_description = entry.asset_description or values.get("asset_description")
     return before != [getattr(entry, f) for f in fields]

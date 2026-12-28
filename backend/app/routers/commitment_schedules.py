@@ -15,6 +15,7 @@ from app.models.contact import Contact
 from app.models.lending_history_entry import LendingHistoryEntry, RepaymentFrequency
 from app.models.user import User
 from app.schemas.lending_history import (
+    AssetStrikeOff,
     CommitmentLineCreate,
     CommitmentLineUpdate,
     ContractClosure,
@@ -23,6 +24,7 @@ from app.schemas.lending_history import (
     PpsrImport,
     PreviousContractClosure,
 )
+from app.services import asset_release
 from app.services import commitment_schedule as schedules
 from app.services import contract_registry as registry
 from app.services import loan_sheet_import, ppsr_certificate
@@ -447,6 +449,9 @@ def update_line(
     entry = _get_line(db, holder, line_id, tenant_id)
     before = registry.identifiers(entry)
     _apply(entry, data.model_dump(exclude_unset=True, exclude=_NOT_FIELDS))
+    back = (registry.identifiers(entry)[0] - before[0]) & registry.struck_off(entry)
+    if back:
+        raise HTTPException(status_code=400, detail=f"{', '.join(sorted(back))} was struck off this loan — use Undo beside it to put it back")
     set_guarantors(db, entry, data.guarantor_contact_ids, tenant_id)
     set_contract_status(db, entry, data.contract_status, data.ended_on, current_user.id, tenant_id)
     if not entry.closure_status:
@@ -472,5 +477,67 @@ def delete_line(
     log_activity(db, current_user.id, "commitment_removed", holder_type, holder.id,
                  {"lender": entry.lender_name, "amount": entry.amount}, tenant_id=tenant_id)
     db.delete(entry)
+    db.commit()
+    return schedules.build(db, holder, tenant_id)
+
+
+# ── Assets sold off a loan that carries on ───────────────────────────
+
+@router.post("/{holder_type}/{holder_id}/lines/{line_id}/releases", status_code=status.HTTP_201_CREATED)
+def strike_off_asset(
+    holder_type: str,
+    holder_id: str,
+    line_id: str,
+    data: AssetStrikeOff,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role("admin", "broker")),
+    tenant_id: str = Depends(get_tenant_id),
+):
+    """Strike one VIN / serial number off a loan with several, recording the
+    payment received for it. The loan stays running; its figures don't change."""
+    holder = schedules.get_holder(db, holder_type, holder_id, tenant_id)
+    entry = _get_line(db, holder, line_id, tenant_id)
+    try:
+        release = asset_release.strike_off(entry, **data.model_dump(), user_id=current_user.id)
+    except asset_release.ReleaseError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    log_activity(db, current_user.id, "contract_asset_struck_off", "lending_history_entry", entry.id,
+                 {"lender": entry.lender_name, "identifier": release.identifier, "outcome": release.outcome,
+                  "released_on": release.released_on.isoformat(), "amount_received": release.amount_received},
+                 tenant_id=tenant_id)
+    db.commit()
+    return schedules.build(db, holder, tenant_id)
+
+
+@router.delete("/{holder_type}/{holder_id}/lines/{line_id}/releases/{release_id}")
+def undo_strike_off(
+    holder_type: str,
+    holder_id: str,
+    line_id: str,
+    release_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role("admin", "broker")),
+    tenant_id: str = Depends(get_tenant_id),
+):
+    """Put a struck-off asset back on its loan. Refused while the asset is on
+    another running contract."""
+    holder = schedules.get_holder(db, holder_type, holder_id, tenant_id)
+    entry = _get_line(db, holder, line_id, tenant_id)
+    release = next((r for r in entry.asset_releases if r.id == release_id), None)
+    if release is None:
+        raise HTTPException(status_code=404, detail="That asset is already back on the loan")
+    details = {"lender": entry.lender_name, "identifier": release.identifier, "amount_received": release.amount_received}
+    before = registry.identifiers(entry)[0]
+    try:
+        asset_release.put_back(entry, release)
+    except asset_release.ReleaseError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    clashes = registry.find_conflicts(db, tenant_id, registry.identifiers(entry)[0] - before, set(), entry.id)
+    if clashes:
+        other, matched = clashes[0]
+        db.rollback()
+        raise HTTPException(status_code=409, detail=f"{', '.join(matched)} is now on {registry.holder_label(other)}'s running "
+                                                    f"{other.lender_name} loan — close that one first")
+    log_activity(db, current_user.id, "contract_asset_put_back", "lending_history_entry", entry.id, details, tenant_id=tenant_id)
     db.commit()
     return schedules.build(db, holder, tenant_id)

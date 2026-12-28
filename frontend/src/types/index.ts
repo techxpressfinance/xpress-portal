@@ -2553,6 +2553,21 @@ export interface CommitmentClosure {
   superseded_by: CommitmentContractRef | null;
 }
 
+export type AssetReleaseOutcome = 'sold' | 'liquidated';
+
+/** An asset struck off a loan that carries on, and the payment received for it. */
+export interface AssetRelease {
+  id: string;
+  kind: 'vin' | 'serial';
+  identifier: string;
+  asset_description: string | null;
+  outcome: AssetReleaseOutcome;
+  label: string;
+  released_on: string;
+  amount_received: number;
+  notes: string | null;
+}
+
 export interface CommitmentRow {
   id: string;
   /** Who guarantees the loan — on screen only, never printed. */
@@ -2574,6 +2589,9 @@ export interface CommitmentRow {
   /** Display: VINs then serial / hull numbers, one per line (raw under `edit`). */
   vin: string | null;
   identifier_notes: string | null;
+  /** The struck-off assets as a download prints them; `releases` has the detail. */
+  released_assets: string | null;
+  releases: AssetRelease[];
   end_date: string | null;
   ppsr_charge_number: string | null;
   ppsr_change_number: string | null;

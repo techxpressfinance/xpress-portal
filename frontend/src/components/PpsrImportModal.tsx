@@ -5,7 +5,8 @@ import { useToast } from './Toast';
 import { Button, DatePicker, Input } from './ui';
 import { Dropdown, FieldGroup } from './importFields';
 import { formatDate, getErrorMessage } from '../lib/utils';
-import { ASSET_NOTES_PLACEHOLDER, ASSET_NOTES_REQUIRED, normaliseVinLines, vinLinesError } from '../lib/vin';
+import { ASSET_NOTES_PLACEHOLDER, ASSET_NOTES_REQUIRED, vinLinesError } from '../lib/vin';
+import IdentifierFields from './IdentifierFields';
 import type { CommitmentRow, CommitmentSchedule, PpsrPreview, PpsrRegistration } from '../types';
 
 type FieldType = 'text' | 'number' | 'date' | 'textarea';
@@ -13,7 +14,7 @@ const FIELDS = {
   ppsr_charge_number: { label: 'PPSR charge no.', type: 'text' },
   ppsr_change_number: { label: 'PPSR change no.', type: 'text' },
   ppsr_organisation_identifier: { label: 'Organisation identifier (lender ACN)', type: 'text' },
-  vin: { label: 'VIN (one per line)', type: 'textarea' },
+  vin: { label: 'VIN', type: 'textarea' },
   asset_description: { label: 'Asset details', type: 'textarea' },
   lender_name: { label: 'Lender', type: 'text' },
   identifier: { label: 'Contract no.', type: 'text' },
@@ -21,7 +22,7 @@ const FIELDS = {
   start_date: { label: 'Settled date', type: 'date' },
   end_date: { label: 'End date', type: 'date' },
   repayment_amount: { label: 'Monthly repayment ($)', type: 'number' },
-  serial_numbers: { label: 'Serial / hull no. (one per line)', type: 'textarea' },
+  serial_numbers: { label: 'Serial / hull no.', type: 'textarea' },
   identifier_notes: { label: 'Asset notes — needed with a serial no.', type: 'textarea' },
   notes: { label: 'Internal notes', type: 'textarea' },
 } satisfies Record<string, { label: string; type: FieldType }>;
@@ -212,12 +213,14 @@ export default function PpsrImportModal({ base, holderName, schedule, onClose, o
       return (
         <div key={key} className={span}>
           <label className={LABEL} htmlFor={props.id}>{f.label}</label>
-          {f.type === 'textarea' ? (
+          {key === 'vin' || key === 'serial_numbers' ? (
+            <IdentifierFields {...props} kind={key === 'vin' ? 'vin' : 'serial'} onChange={(v) => setValue(id, key, v)} />
+          ) : f.type === 'textarea' ? (
             <textarea
               {...props}
               className="led-input !h-auto min-h-[60px] resize-y !px-3 !py-2 !text-[14px] leading-snug"
               placeholder={key === 'identifier_notes' ? ASSET_NOTES_PLACEHOLDER : undefined}
-              onChange={(e) => setValue(id, key, key === 'vin' ? normaliseVinLines(e.target.value) : e.target.value)}
+              onChange={(e) => setValue(id, key, e.target.value)}
             />
           ) : f.type === 'date' ? (
             <DatePicker {...props} onChange={(v) => setValue(id, key, v)} />
@@ -254,7 +257,7 @@ export default function PpsrImportModal({ base, holderName, schedule, onClose, o
                   {[
                     source.start_date && `Registered ${formatDate(source.start_date)}`,
                     source.registration_end && `ends ${formatDate(source.registration_end)}`,
-                    d.values.vin.split('\n').join(', '),
+                    d.values.vin.split('\n').filter(Boolean).join(', '),
                     d.values.asset_description.split('\n').join('; ') || source.collateral,
                   ].filter(Boolean).join(' · ')}
                 </span>
@@ -304,8 +307,8 @@ export default function PpsrImportModal({ base, holderName, schedule, onClose, o
               {field('ppsr_charge_number')}
               {field('ppsr_change_number')}
               {field('ppsr_organisation_identifier')}
-              {field('vin')}
-              {field('asset_description', 'sm:col-span-2')}
+              {field('vin', 'sm:col-span-3')}
+              {field('asset_description', 'sm:col-span-3')}
             </FieldGroup>
             {d.lineId ? (
               <p className="border-t border-border px-4 py-3 text-[12.5px] text-muted-foreground sm:px-5">
@@ -326,8 +329,8 @@ export default function PpsrImportModal({ base, holderName, schedule, onClose, o
                     <option value="ours">Ours</option>
                   </Dropdown>
                 </div>
-                {field('serial_numbers')}
-                {field('identifier_notes')}
+                {field('serial_numbers', 'sm:col-span-3')}
+                {field('identifier_notes', 'sm:col-span-3')}
                 {field('notes', 'sm:col-span-3')}
               </FieldGroup>
             )}

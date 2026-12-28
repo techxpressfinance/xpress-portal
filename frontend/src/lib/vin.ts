@@ -25,11 +25,6 @@ export const ASSET_NOTES_PLACEHOLDER =
 export const normaliseVin = (value: string): string =>
   value.replace(/\s+/g, '').toUpperCase().slice(0, VIN_LENGTH);
 
-/** One VIN per line — a schedule line can cover several assets. Blank lines
- *  are kept while typing so Enter still starts the next VIN. */
-export const normaliseVinLines = (value: string): string =>
-  value.split('\n').map(normaliseVin).join('\n');
-
 /** Why a typed VIN is not acceptable, or null (blank is not an error here). */
 export const vinError = (value: string | null | undefined): string | null => {
   const v = (value ?? '').replace(/\s+/g, '');
