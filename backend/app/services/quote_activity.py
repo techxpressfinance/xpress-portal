@@ -12,6 +12,7 @@ to the same sheet folds into that entry instead of adding another.
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -26,6 +27,8 @@ EDIT_SESSION = timedelta(minutes=15)
 #: Sheet columns worth showing in an edit. The figures mirrored from the inputs
 #: (asset price, deposit, shortfall, lender) come through the inputs diff.
 _SHEET_FIELDS = ("title", "broker_notes", "recipient_name", "recipient_email")
+
+_LENDER_KEY = re.compile(r"lender_\d+")
 
 #: Every quote action, so non-staff timelines can leave them out.
 QUOTE_ACTIONS = (
@@ -69,7 +72,15 @@ def _flat_params(raw: Optional[str]) -> dict[str, Any]:
     for key, value in params.items():
         if key.endswith("_id"):
             continue
-        if isinstance(value, dict):
+        if key == "extra_lenders" and isinstance(value, list):
+            # A comparison's further lenders: `lender_2` names the lender, and
+            # `lender_2_interest_rate` etc. are its own inputs.
+            for n, lender in enumerate(value, start=2):
+                if isinstance(lender, dict):
+                    flat[f"lender_{n}"] = lender.get("quote_lender_name") or "Not chosen"
+                    flat.update({f"lender_{n}_{k}": v for k, v in _flat_params(json.dumps(lender)).items()
+                                 if k != "quote_lender_name"})
+        elif isinstance(value, dict):
             for child, child_value in value.items():
                 flat[f"{key}_{child}"] = child_value
         else:
@@ -100,7 +111,11 @@ def sheet_changes(before: dict[str, Any], sheet: QuoteSheet) -> list[dict[str, A
         for f in _SHEET_FIELDS if not values_equal(before[f], getattr(sheet, f))
     ]
     old, new = _flat_params(before["input_parameters"]), _flat_params(sheet.input_parameters)
+    # A lender added or removed is one line, not one per input it came with.
+    whole = tuple(f"{k}_" for k in {*old} ^ {*new} if _LENDER_KEY.fullmatch(k))
     for key in [*new, *(k for k in old if k not in new)]:
+        if whole and key.startswith(whole):
+            continue
         if not _same(old.get(key), new.get(key)):
             changes.append({"field": key, "from": _show(old.get(key)), "to": _show(new.get(key))})
     return changes

@@ -24,7 +24,7 @@ from app.schemas.quote_sheet import (
 from app.services.email import send_quote_sheet_email
 from app.services.lender_pricing import apply_lender_pricing
 from app.services.quote_activity import log_quote, log_quote_edit, sheet_label, snapshot_sheet
-from app.services.quote_display import client_repayments, parse_params, repayment_range
+from app.services.quote_display import client_lender_labels, client_repayments, parse_params, repayment_range
 from app.services.quote_serializers import serialize_quote_option as _serialize_option, serialize_quote_sheet as _serialize
 from app.services.tenant_scope import get_in_tenant, get_tenant_id
 
@@ -76,7 +76,7 @@ _CLOSED_STATUSES = (ApplicationStatus.settled, ApplicationStatus.rejected, Appli
 @router.get("")
 def list_standalone_quote_sheets(
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role("admin", "broker", "referrer")),
+    current_user: User = Depends(require_role("admin", "broker")),
     tenant_id: str = Depends(get_tenant_id),
 ):
     sheets = (
@@ -94,7 +94,7 @@ def list_standalone_quote_sheets(
 def create_standalone_quote_sheet(
     data: QuoteSheetCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role("admin", "broker", "referrer")),
+    current_user: User = Depends(require_role("admin", "broker")),
     tenant_id: str = Depends(get_tenant_id),
 ):
     sheet = QuoteSheet(
@@ -132,7 +132,7 @@ def create_standalone_quote_sheet(
 def get_standalone_quote_sheet(
     sheet_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role("admin", "broker", "referrer")),
+    current_user: User = Depends(require_role("admin", "broker")),
     tenant_id: str = Depends(get_tenant_id),
 ):
     sheet = _get_sheet(db, sheet_id, tenant_id)
@@ -146,7 +146,7 @@ def update_standalone_quote_sheet(
     sheet_id: str,
     data: QuoteSheetUpdate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role("admin", "broker", "referrer")),
+    current_user: User = Depends(require_role("admin", "broker")),
     tenant_id: str = Depends(get_tenant_id),
 ):
     sheet = _get_sheet(db, sheet_id, tenant_id)
@@ -166,6 +166,10 @@ def update_standalone_quote_sheet(
         update_data["status"] = new_status
         if new_status == QuoteSheetStatus.sent:
             update_data["sent_at"] = datetime.now(timezone.utc)
+
+    update_data.pop("options", None)
+    if data.options is not None:
+        sheet.options = [QuoteOption(**opt.model_dump()) for opt in data.options]
 
     lender_id = update_data.pop("lender_id", sheet.lender_id)
     for field, value in update_data.items():
@@ -189,7 +193,7 @@ def update_standalone_quote_sheet(
 def delete_standalone_quote_sheet(
     sheet_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role("admin", "broker", "referrer")),
+    current_user: User = Depends(require_role("admin", "broker")),
     tenant_id: str = Depends(get_tenant_id),
 ):
     sheet = _get_sheet(db, sheet_id, tenant_id)
@@ -205,7 +209,7 @@ def delete_standalone_quote_sheet(
 def duplicate_standalone_quote_sheet(
     sheet_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role("admin", "broker", "referrer")),
+    current_user: User = Depends(require_role("admin", "broker")),
     tenant_id: str = Depends(get_tenant_id),
 ):
     source = _get_sheet(db, sheet_id, tenant_id)
@@ -239,6 +243,7 @@ def duplicate_standalone_quote_sheet(
     for opt in source.options:
         new_opt = QuoteOption(
             quote_sheet_id=new_sheet.id,
+            lender_index=opt.lender_index,
             sort_order=opt.sort_order,
             is_recommended=opt.is_recommended,
             lender_name=opt.lender_name,
@@ -250,6 +255,7 @@ def duplicate_standalone_quote_sheet(
             balloon_residual=opt.balloon_residual,
             interest_rate=opt.interest_rate,
             comparison_rate=opt.comparison_rate,
+            client_interest_rate=opt.client_interest_rate,
             establishment_fee=opt.establishment_fee,
             monthly_account_fee=opt.monthly_account_fee,
             application_fee=opt.application_fee,
@@ -278,7 +284,7 @@ def add_standalone_option(
     sheet_id: str,
     data: QuoteOptionCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role("admin", "broker", "referrer")),
+    current_user: User = Depends(require_role("admin", "broker")),
     tenant_id: str = Depends(get_tenant_id),
 ):
     sheet = _get_sheet(db, sheet_id, tenant_id)
@@ -297,7 +303,7 @@ def update_standalone_option(
     opt_id: str,
     data: QuoteOptionUpdate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role("admin", "broker", "referrer")),
+    current_user: User = Depends(require_role("admin", "broker")),
     tenant_id: str = Depends(get_tenant_id),
 ):
     sheet = _get_sheet(db, sheet_id, tenant_id)
@@ -320,7 +326,7 @@ def delete_standalone_option(
     sheet_id: str,
     opt_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role("admin", "broker", "referrer")),
+    current_user: User = Depends(require_role("admin", "broker")),
     tenant_id: str = Depends(get_tenant_id),
 ):
     sheet = _get_sheet(db, sheet_id, tenant_id)
@@ -341,7 +347,7 @@ def send_standalone_quote_email(
     sheet_id: str,
     data: QuoteSheetEmailRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role("admin", "broker", "referrer")),
+    current_user: User = Depends(require_role("admin", "broker")),
     tenant_id: str = Depends(get_tenant_id),
 ):
     sheet = _get_sheet(db, sheet_id, tenant_id)
@@ -363,6 +369,7 @@ def send_standalone_quote_email(
     input_params = parse_params(sheet.input_parameters)
     asset_description = input_params.get("asset_description", "Asset")
     range_delta = repayment_range(input_params)
+    lenders = client_lender_labels(input_params)
 
     # Filter options by selected terms if specified
     options = sheet.options
@@ -387,7 +394,9 @@ def send_standalone_quote_email(
             range_delta,
         )
         summary_rows.append({
-            "term": f"{term_label}{balloon_label}",
+            # Only a comparison says whose quote each row is.
+            "term": f"{lenders[opt.lender_index]} — {term_label}{balloon_label}"
+            if len(lenders) > 1 and opt.lender_index < len(lenders) else f"{term_label}{balloon_label}",
             "loan_amount": float(opt.loan_amount) if opt.loan_amount else 0,
             "monthly": repayments["monthly"],
             "weekly": repayments["weekly"],

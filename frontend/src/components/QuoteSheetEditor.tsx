@@ -1,9 +1,9 @@
-import { useState, useEffect, useMemo, useRef, type ReactNode } from 'react';
+import { useState, useEffect, useMemo, type ReactNode, type SetStateAction } from 'react';
 import { useAutosave } from '../lib/useAutosave';
 import { Button, Card } from './ui';
 import SheetEditorHeader from './SheetEditorHeader';
 import QuoteSheetComparison from './QuoteSheetComparison';
-import type { Lender, QuoteOption, QuoteSheet, QuoteSheetType, QuoteInputParameters } from '../types';
+import type { Lender, QuoteLenderInputs, QuoteOption, QuoteSheet, QuoteSheetType, QuoteInputParameters } from '../types';
 import LenderCombobox from './LenderCombobox';
 import api from '../api/client';
 import { feeTotals, isBrokerageFinanced } from '../lib/feeOptions';
@@ -11,6 +11,15 @@ import FeeOptionToggles, { BrokerageFinancedToggle, FeesFinancedSummary } from '
 import { useToast } from './Toast';
 import { downloadQuoteSheetPdf } from '../lib/pdfExport';
 import { getErrorMessage } from '../lib/utils';
+import {
+  MAX_QUOTE_LENDERS,
+  addLender,
+  lenderCount,
+  lenderInputs,
+  lenderLabel,
+  removeLender,
+  withLenderInputs,
+} from '../lib/quoteLenders';
 import {
   MAX_TERM_MONTHS,
   MIN_TERM_MONTHS,
@@ -332,14 +341,29 @@ function generateScenarios(inputs: QuoteInputParameters): Scenario[] {
   return scenarios;
 }
 
-// Convert scenarios to QuoteOption payloads for the API
+/** Every lender's scenarios, in the order the lenders sit on the sheet. */
+type LenderScenarios = { index: number; inputs: QuoteInputParameters; scenarios: Scenario[] };
+
+function scenariosByLender(sheet: QuoteInputParameters): LenderScenarios[] {
+  return Array.from({ length: lenderCount(sheet) }, (_, index) => {
+    const inputs = lenderInputs(sheet, index);
+    return { index, inputs, scenarios: generateScenarios(inputs) };
+  });
+}
+
+/** The whole sheet's QuoteOption payloads, one lender after another. */
+const optionsFor = (lenders: LenderScenarios[]) =>
+  lenders
+    .flatMap(l => scenariosToOptions(l.inputs, l.scenarios).map(opt => ({ ...opt, lender_index: l.index })))
+    .map((opt, i) => ({ ...opt, sort_order: i }));
+
+// Convert one lender's scenarios to QuoteOption payloads for the API
 function scenariosToOptions(inputs: QuoteInputParameters, scenarios: Scenario[]) {
   const { deposit, amountFinanced, brokerage } = computeFromInputs(inputs);
 
-  return scenarios.map((s, i) => ({
+  return scenarios.map((s) => ({
     lender_name: `${termLabel(s.termMonths)}${s.hasBalloon ? ` (${s.balloonPercent}% Balloon)` : ''}`,
     lender_product: inputs.facility_type.toUpperCase(),
-    sort_order: i,
     is_recommended: false,
     purchase_price: inputs.asset_price,
     deposit: fmt2(deposit),
@@ -508,20 +532,31 @@ export default function QuoteSheetEditor({ applicationId, quoteSheet, sheetType,
   const { toast } = useToast();
   const [title, setTitle] = useState(quoteSheet?.title || '');
   const [brokerNotes, setBrokerNotes] = useState(quoteSheet?.broker_notes || '');
-  const [inputs, setInputs] = useState<QuoteInputParameters>(() => parseInputParams(quoteSheet));
+  const [sheetInputs, setSheetInputs] = useState<QuoteInputParameters>(() => parseInputParams(quoteSheet));
+  // Fees, rate and balloons are edited one lender at a time: `inputs` is the
+  // sheet as the chosen lender quotes it, and an edit goes back to that lender
+  // or, for what the lenders share, to the sheet.
+  const [chosenLender, setChosenLender] = useState(0);
+  const lenders = lenderCount(sheetInputs);
+  const comparing = lenders > 1;
+  const activeLender = Math.min(chosenLender, lenders - 1);
+  const inputs = useMemo(() => lenderInputs(sheetInputs, activeLender), [sheetInputs, activeLender]);
+  const setInputs = (change: SetStateAction<QuoteInputParameters>) => {
+    setSheetInputs(prev => {
+      const view = lenderInputs(prev, activeLender);
+      return withLenderInputs(prev, activeLender, typeof change === 'function' ? change(view) : change);
+    });
+  };
   const [saving, setSaving] = useState(false);
   const [customTermInput, setCustomTermInput] = useState('');
   // Balloons are typed as a % of the base or as dollars — one switch for the
   // whole table rather than two boxes per cell.
   const [balloonEntry, setBalloonEntry] = useState<'percent' | 'amount'>('percent');
   const [showAllBalloonTerms, setShowAllBalloonTerms] = useState(false);
-  // The lender book, loaded only once the desk opts to name a lender.
   const [lenderBook, setLenderBook] = useState<Lender[] | null>(null);
-  const wantsLender = !!inputs.show_lender;
   useEffect(() => {
-    if (!wantsLender || lenderBook) return;
     api.get<Lender[]>('/lenders').then(({ data }) => setLenderBook(data)).catch(() => setLenderBook([]));
-  }, [wantsLender, lenderBook]);
+  }, []);
 
   const updateInput = <K extends keyof QuoteInputParameters>(key: K, value: QuoteInputParameters[K]) => {
     setInputs(prev => ({ ...prev, [key]: value }));
@@ -563,7 +598,8 @@ export default function QuoteSheetEditor({ applicationId, quoteSheet, sheetType,
       }
       // The preferred pick is by position, so it would silently slide onto a
       // different balloon — fall back to the term's first.
-      return { ...prev, extra_balloons: extras, preferred_balloon_index: 0 };
+      const preferred = (prev.preferred_lender ?? 0) === activeLender;
+      return { ...prev, extra_balloons: extras, ...(preferred ? { preferred_balloon_index: 0 } : {}) };
     });
   };
 
@@ -654,19 +690,25 @@ export default function QuoteSheetEditor({ applicationId, quoteSheet, sheetType,
   };
 
   const removeCustomTerm = (months: number) => {
-    setInputs(prev => {
-      const percentages = { ...prev.balloon_percentages };
-      const amounts = { ...(prev.balloon_amounts ?? {}) };
-      delete percentages[String(months)];
-      delete amounts[String(months)];
-      const extras = { ...prev.extra_balloons };
-      delete extras[String(months)];
+    // The term goes for every lender, along with each one's balloons for it.
+    const withoutTerm = <L extends QuoteLenderInputs>(lender: L): L => {
+      const drop = <V,>(map: Record<string, V> | undefined): Record<string, V> => {
+        const rest = { ...map };
+        delete rest[String(months)];
+        return rest;
+      };
       return {
-        ...prev,
-        extra_balloons: extras,
+        ...lender,
+        balloon_percentages: drop(lender.balloon_percentages),
+        balloon_amounts: drop(lender.balloon_amounts),
+        extra_balloons: drop(lender.extra_balloons),
+      };
+    };
+    setSheetInputs(prev => {
+      return {
+        ...withoutTerm(prev),
+        ...(prev.extra_lenders ? { extra_lenders: prev.extra_lenders.map(withoutTerm) } : {}),
         custom_term_months: (prev.custom_term_months ?? []).filter(m => m !== months),
-        balloon_percentages: percentages,
-        balloon_amounts: amounts,
         selected_terms: (prev.selected_terms ?? termsOf(prev)).filter(t => t !== months),
         preferred_term: prev.preferred_term === months ? undefined : prev.preferred_term,
       };
@@ -676,15 +718,17 @@ export default function QuoteSheetEditor({ applicationId, quoteSheet, sheetType,
   // Derived values
   const terms = useMemo(() => termsOf(inputs), [inputs]);
   const derived = useMemo(() => computeFromInputs(inputs), [inputs]);
-  const scenarios = useMemo(() => {
-    if (inputs.asset_price <= 0) return [];
-    return generateScenarios(inputs);
-  }, [inputs]);
+  const byLender = useMemo(() => (sheetInputs.asset_price > 0 ? scenariosByLender(sheetInputs) : []), [sheetInputs]);
+
+  // The live preview: term by term, so the lenders sit next to each other.
+  const previewRows = terms.flatMap(t =>
+    byLender.flatMap(l => l.scenarios.filter(s => s.termMonths === t).map(s => ({ lender: l.index, s }))));
 
   // What the preferred-option picker offers for the chosen term: no balloon,
   // then each balloon that term actually quotes. -1 = no balloon.
   const preferredTermMonths = inputs.preferred_term ?? (inputs.selected_terms ?? terms)[0];
-  const preferredBalloons = scenarios.filter(s => s.termMonths === preferredTermMonths && s.hasBalloon);
+  const preferredLender = Math.min(inputs.preferred_lender ?? 0, lenders - 1);
+  const preferredBalloons = (byLender[preferredLender]?.scenarios ?? []).filter(s => s.termMonths === preferredTermMonths && s.hasBalloon);
   const preferredChoices: { index: number; label: string }[] = [
     { index: -1, label: 'No Balloon' },
     ...(preferredBalloons.length > 0
@@ -708,7 +752,7 @@ export default function QuoteSheetEditor({ applicationId, quoteSheet, sheetType,
   // is on screen rather than the last saved version. Options are generated the
   // same way `handleSave` generates them, just never sent anywhere.
   const previewSheet = useMemo<QuoteSheet | null>(() => {
-    if (scenarios.length === 0) return null;
+    if (byLender.length === 0) return null;
     const now = new Date().toISOString();
     const id = quoteSheet?.id ?? 'preview';
     return {
@@ -721,7 +765,7 @@ export default function QuoteSheetEditor({ applicationId, quoteSheet, sheetType,
       created_by_id: quoteSheet?.created_by_id ?? '',
       created_by_name: quoteSheet?.created_by_name ?? null,
       broker_notes: brokerNotes.trim() || null,
-      input_parameters: JSON.stringify(inputs),
+      input_parameters: JSON.stringify(sheetInputs),
       recipient_name: quoteSheet?.recipient_name ?? null,
       recipient_email: quoteSheet?.recipient_email ?? null,
       // Lender pricing fields — never set on a client quote, and this preview
@@ -737,7 +781,7 @@ export default function QuoteSheetEditor({ applicationId, quoteSheet, sheetType,
       shortfall_bypassed: false,
       shortfall_notes: null,
       sent_at: quoteSheet?.sent_at ?? null,
-      options: scenariosToOptions(inputs, scenarios).map((opt, i) => ({
+      options: optionsFor(byLender).map((opt, i) => ({
         ...opt,
         id: `preview-${i}`,
         quote_sheet_id: id,
@@ -745,7 +789,7 @@ export default function QuoteSheetEditor({ applicationId, quoteSheet, sheetType,
       created_at: quoteSheet?.created_at ?? now,
       updated_at: now,
     };
-  }, [applicationId, brokerNotes, effectiveSheetType, inputs, quoteSheet, scenarios, title]);
+  }, [applicationId, brokerNotes, byLender, effectiveSheetType, quoteSheet, sheetInputs, title]);
 
   const [pdfClientFacing, setPdfClientFacing] = useState<boolean | null>(null);
 
@@ -776,12 +820,11 @@ export default function QuoteSheetEditor({ applicationId, quoteSheet, sheetType,
 
   // Autosave: an existing sheet saves itself shortly after the last edit. A new
   // sheet still needs Create. Invalid states are skipped silently.
-  const snapshot = JSON.stringify([title, brokerNotes, inputs]);
+  const snapshot = JSON.stringify([title, brokerNotes, sheetInputs]);
   const [savedSnapshot, setSavedSnapshot] = useState(snapshot);
   const [failedSnapshot, setFailedSnapshot] = useState<string | null>(null);
   const [autoSaving, setAutoSaving] = useState(false);
   const [autoSavedAt, setAutoSavedAt] = useState<number | null>(null);
-  const optionsRef = useRef(quoteSheet?.options ?? []);
   const autoDirty = !!quoteSheet && snapshot !== savedSnapshot;
   const autoValid = inputs.asset_price > 0;
 
@@ -789,19 +832,12 @@ export default function QuoteSheetEditor({ applicationId, quoteSheet, sheetType,
     if (!quoteSheet || saving || autoSaving || !autoValid || failedSnapshot === snapshot) return;
     setAutoSaving(true);
     try {
-      await api.patch(`${baseUrl}/${quoteSheet.id}`, {
+      const { data } = await api.patch<QuoteSheet>(`${baseUrl}/${quoteSheet.id}`, {
         title: title.trim() || null,
         broker_notes: brokerNotes.trim() || null,
-        input_parameters: JSON.stringify(inputs),
+        input_parameters: JSON.stringify(sheetInputs),
+        options: optionsFor(byLender),
       });
-      for (const existing of optionsRef.current) {
-        await api.delete(`${baseUrl}/${quoteSheet.id}/options/${existing.id}`);
-      }
-      for (const opt of scenariosToOptions(inputs, scenarios)) {
-        await api.post(`${baseUrl}/${quoteSheet.id}/options`, opt);
-      }
-      const { data } = await api.get<QuoteSheet>(`${baseUrl}/${quoteSheet.id}`);
-      optionsRef.current = data.options;
       onAutosaved?.(data);
       setSavedSnapshot(snapshot);
       setAutoSavedAt(Date.now());
@@ -820,29 +856,18 @@ export default function QuoteSheetEditor({ applicationId, quoteSheet, sheetType,
     }
 
     setSaving(true);
-    const inputParamsJson = JSON.stringify(inputs);
-    const options = scenariosToOptions(inputs, scenarios);
+    const inputParamsJson = JSON.stringify(sheetInputs);
+    const options = optionsFor(byLender);
 
     try {
       if (quoteSheet) {
-        // Update existing: patch sheet, then replace all options
-        await api.patch(`${baseUrl}/${quoteSheet.id}`, {
+        // The options go with the sheet, replacing the ones it had.
+        const { data } = await api.patch<QuoteSheet>(`${baseUrl}/${quoteSheet.id}`, {
           title: title.trim() || null,
           broker_notes: brokerNotes.trim() || null,
           input_parameters: inputParamsJson,
+          options,
         });
-
-        // Delete all existing options
-        for (const existing of optionsRef.current) {
-          await api.delete(`${baseUrl}/${quoteSheet.id}/options/${existing.id}`);
-        }
-
-        // Add new generated options
-        for (const opt of options) {
-          await api.post(`${baseUrl}/${quoteSheet.id}/options`, opt);
-        }
-
-        const { data } = await api.get(`${baseUrl}/${quoteSheet.id}`);
         onSave(data);
         toast(isLenderPricing ? 'Lender pricing updated' : 'Quote sheet updated', 'success');
       } else {
@@ -868,6 +893,11 @@ export default function QuoteSheetEditor({ applicationId, quoteSheet, sheetType,
     `$${n.toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
   const selectBase = `${fieldBase} px-3 appearance-none`;
+
+  // Named here whether or not the client's copy names them.
+  const deskLabel = (index: number) => lenderLabel(sheetInputs, index, true);
+  const lenderSuffix = comparing ? ` — ${deskLabel(activeLender)}` : '';
+  const unnamed = Array.from({ length: lenders }, (_, i) => i).filter(i => !lenderInputs(sheetInputs, i).quote_lender_name);
 
   return (
     <Card>
@@ -981,9 +1011,73 @@ export default function QuoteSheetEditor({ applicationId, quoteSheet, sheetType,
           </div>
         </section>
 
+        {/* ── Lenders: one, or up to four compared on the same sheet ── */}
+        {!isLenderPricing && (
+          <section className="border border-border rounded-xl p-4">
+            <SectionHeader>{comparing ? `Lenders (${lenders} of ${MAX_QUOTE_LENDERS})` : 'Lender'}</SectionHeader>
+            <div className="flex flex-wrap items-center gap-2">
+              {comparing && Array.from({ length: lenders }, (_, i) => (
+                <button
+                  key={i}
+                  type="button"
+                  onClick={() => setChosenLender(i)}
+                  aria-pressed={i === activeLender}
+                  className={`h-8 px-3 rounded-lg text-[12px] font-semibold transition-colors border ${i === activeLender
+                    ? 'bg-primary/10 text-primary border-primary/20'
+                    : 'bg-muted text-muted-foreground border-border/40 hover:text-foreground'
+                  }`}
+                >
+                  {deskLabel(i)}
+                  <span className="ml-1.5 font-medium tabular-nums opacity-70">{fmt2(lenderInputs(sheetInputs, i).interest_rate)}%</span>
+                </button>
+              ))}
+              {lenders < MAX_QUOTE_LENDERS && (
+                <button
+                  type="button"
+                  onClick={() => { setSheetInputs(prev => addLender(prev, activeLender)); setChosenLender(lenders); }}
+                  className="h-8 px-3 rounded-lg border border-dashed border-border text-[12px] font-semibold text-muted-foreground hover:text-primary hover:border-primary/40"
+                >
+                  + Add lender
+                </button>
+              )}
+            </div>
+            <div className="mt-3 flex flex-wrap items-end gap-3">
+              <div className="w-full max-w-sm">
+                <label htmlFor="quote-lender" className={labelBase}>{comparing ? `Lender ${activeLender + 1}` : 'Lender name'}</label>
+                <LenderCombobox
+                  key={activeLender}
+                  id="quote-lender"
+                  lenders={lenderBook}
+                  value={inputs.quote_lender_id ?? null}
+                  orphanedName={inputs.quote_lender_id && lenderBook && !lenderBook.some(l => l.id === inputs.quote_lender_id) ? inputs.quote_lender_name : null}
+                  onChange={(id) => {
+                    const lender = lenderBook?.find(l => l.id === id);
+                    setInputs(prev => ({ ...prev, quote_lender_id: id || null, quote_lender_name: lender?.name ?? null }));
+                  }}
+                  className={`${fieldBase} px-3`}
+                />
+              </div>
+              {comparing && (
+                <button
+                  type="button"
+                  onClick={() => { setSheetInputs(prev => removeLender(prev, activeLender)); setChosenLender(Math.max(0, activeLender - 1)); }}
+                  className="h-9 px-2 text-[12px] font-semibold text-muted-foreground hover:text-destructive"
+                >
+                  Remove {deskLabel(activeLender)}
+                </button>
+              )}
+            </div>
+            <p className="text-[10px] text-muted-foreground mt-2">
+              {comparing
+                ? 'Fees, rate, brokerage and balloons below are for the selected lender. The asset, deposit and terms are shared by all of them.'
+                : 'Add another lender to compare them on this quote. It starts as a copy of this one’s figures.'}
+            </p>
+          </section>
+        )}
+
         {/* ── SECTION 2: Fees & Charges ────────────────────────── */}
         <section className="border border-border rounded-xl p-4">
-          <SectionHeader>Fees &amp; Charges</SectionHeader>
+          <SectionHeader>Fees &amp; Charges{lenderSuffix}</SectionHeader>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
             <div>
               <DollarInput
@@ -1060,7 +1154,7 @@ export default function QuoteSheetEditor({ applicationId, quoteSheet, sheetType,
 
         {/* ── SECTION 3: Rate & Brokerage ──────────────────────── */}
           <section className="border border-border rounded-xl p-4">
-            <SectionHeader>Rate &amp; Brokerage</SectionHeader>
+            <SectionHeader>Rate &amp; Brokerage{lenderSuffix}</SectionHeader>
             <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
               <div>
                 <label className={labelBase}>Lender Interest Rate</label>
@@ -1148,7 +1242,7 @@ export default function QuoteSheetEditor({ applicationId, quoteSheet, sheetType,
 
         {/* ── SECTION 4: Balloon — terms down, balloon options across ── */}
         <section className="border border-border rounded-xl p-4">
-          <SectionHeader>Balloon</SectionHeader>
+          <SectionHeader>Balloon{lenderSuffix}</SectionHeader>
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2 mb-3 text-[12px]">
             <div className="flex items-center gap-2">
               <span className="text-muted-foreground">Calculated on</span>
@@ -1376,25 +1470,16 @@ export default function QuoteSheetEditor({ applicationId, quoteSheet, sheetType,
                   >
                     {inputs.show_lender ? 'Lender: shown' : 'Lender: hidden'}
                   </button>
-                  <span className="text-[10px] text-muted-foreground">Optional — name the lender on the quote and its PDF.</span>
+                  <span className="text-[10px] text-muted-foreground">
+                    {comparing ? 'Name the lenders on the quote and its PDF. Hidden, they read “Lender 1”, “Lender 2”.' : 'Optional — name the lender on the quote and its PDF.'}
+                  </span>
                 </div>
-                {inputs.show_lender && (
-                  <div className="mt-2 max-w-sm">
-                    <LenderCombobox
-                      id="quote-lender"
-                      lenders={lenderBook}
-                      value={inputs.quote_lender_id ?? null}
-                      orphanedName={inputs.quote_lender_id && lenderBook && !lenderBook.some(l => l.id === inputs.quote_lender_id) ? inputs.quote_lender_name : null}
-                      onChange={(id) => {
-                        const lender = lenderBook?.find(l => l.id === id);
-                        setInputs(prev => ({ ...prev, quote_lender_id: id || null, quote_lender_name: lender?.name ?? null }));
-                      }}
-                      className={`${fieldBase} px-3`}
-                    />
-                    {inputs.show_lender && !inputs.quote_lender_name && (
-                      <p className="text-[10px] text-muted-foreground mt-1">Pick a lender — nothing is shown until one is chosen.</p>
-                    )}
-                  </div>
+                {inputs.show_lender && unnamed.length > 0 && (
+                  <p className="text-[10px] text-muted-foreground mt-1">
+                    {comparing
+                      ? `No lender picked for ${unnamed.map(i => `Lender ${i + 1}`).join(', ')} — the client sees that label until one is chosen above.`
+                      : 'Pick a lender above — nothing is shown until one is chosen.'}
+                  </p>
                 )}
               </div>
               <div>
@@ -1472,6 +1557,19 @@ export default function QuoteSheetEditor({ applicationId, quoteSheet, sheetType,
             </div>
             {inputs.show_preferred_option && (
               <div className="flex flex-wrap items-end gap-4">
+                {comparing && (
+                  <div>
+                    <label htmlFor="preferred-lender" className={`${labelBase} mb-1.5`}>Preferred lender</label>
+                    <select
+                      id="preferred-lender"
+                      value={preferredLender}
+                      onChange={e => setInputs(prev => ({ ...prev, preferred_lender: Number(e.target.value), preferred_balloon_index: 0 }))}
+                      className={`${fieldBase} px-3`}
+                    >
+                      {Array.from({ length: lenders }, (_, i) => <option key={i} value={i}>{deskLabel(i)}</option>)}
+                    </select>
+                  </div>
+                )}
                 <div>
                   <label className={`${labelBase} mb-1.5`}>Preferred term</label>
                   <select
@@ -1512,7 +1610,7 @@ export default function QuoteSheetEditor({ applicationId, quoteSheet, sheetType,
         </section>
 
         {/* ── Live Preview ─────────────────────────────────────── */}
-        {scenarios.length > 0 && (
+        {byLender.length > 0 && (
           <section className="border border-border rounded-xl p-4">
             <div className="flex items-center gap-3 mb-4">
               <div className="w-0.5 h-4 bg-primary/60 rounded-full shrink-0" />
@@ -1526,6 +1624,7 @@ export default function QuoteSheetEditor({ applicationId, quoteSheet, sheetType,
               <table className="w-full text-[12px] border-collapse">
                 <thead>
                   <tr className="bg-muted/40 border-b border-border">
+                    {comparing && <th className="text-left py-2 px-3 text-muted-foreground font-semibold uppercase tracking-wide text-[10px]">Lender</th>}
                     <th className="text-left py-2 px-3 text-muted-foreground font-semibold uppercase tracking-wide text-[10px]">Term</th>
                     <th className="text-left py-2 px-3 text-muted-foreground font-semibold uppercase tracking-wide text-[10px]">Balloon</th>
                     <th className="text-right py-2 px-3 text-muted-foreground font-semibold uppercase tracking-wide text-[10px]">Net Rental</th>
@@ -1539,8 +1638,9 @@ export default function QuoteSheetEditor({ applicationId, quoteSheet, sheetType,
                   </tr>
                 </thead>
                 <tbody>
-                  {scenarios.map((s, i) => (
+                  {previewRows.map(({ lender, s }, i) => (
                     <tr key={i} className={`border-b border-border/40 last:border-0 ${i % 2 === 0 ? '' : 'bg-muted/20'}`}>
+                      {comparing && <td className="py-2 px-3 font-semibold whitespace-nowrap">{deskLabel(lender)}</td>}
                       <td className="py-2 px-3 font-semibold tabular-nums">{termLabelShort(s.termMonths)}</td>
                       <td className="py-2 px-3 text-muted-foreground tabular-nums">
                         {s.hasBalloon ? `${s.balloonPercent}% · ${fmtCurrency(s.balloon)}` : '—'}

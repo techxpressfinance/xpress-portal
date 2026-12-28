@@ -11,7 +11,7 @@ from app.database import get_db
 from app.middleware.auth import get_current_user, require_role
 from app.models.loan_application import LoanApplication
 from app.models.quote_sheet import QuoteOption, QuoteSheet, QuoteSheetStatus, QuoteSheetType
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.services.access_control import check_application_access
 from app.services.lender_pricing import apply_lender_pricing
 from app.services.quote_activity import log_quote, log_quote_edit, sheet_label, snapshot_sheet
@@ -44,6 +44,13 @@ def _get_sheet(db: Session, app_id: str, sheet_id: str) -> QuoteSheet:
     if not sheet:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Quote sheet not found")
     return sheet
+
+
+def _outside_the_desk(user: User) -> bool:
+    """Clients, and referrers on the files credited to them: they see the quotes
+    sent to the client, as the client sees them. Drafts, lender pricing and the
+    desk's working are staff only."""
+    return user.role in (UserRole.client, UserRole.referrer)
 
 
 def _require_draft(sheet: QuoteSheet) -> None:
@@ -91,16 +98,14 @@ def list_quote_sheets(
     check_application_access(app, current_user, db=db)
     query = db.query(QuoteSheet).filter(QuoteSheet.application_id == app_id)
 
-    # Clients only see sent client quotes — lender pricing is internal
-    if current_user.role.value == "client":
+    if _outside_the_desk(current_user):
         query = query.filter(
             QuoteSheet.status == QuoteSheetStatus.sent,
             QuoteSheet.sheet_type == QuoteSheetType.client_quote,
         )
 
     sheets = query.order_by(QuoteSheet.version.desc()).all()
-    # Clients get the display choices only, never the desk's working
-    if current_user.role.value == "client":
+    if _outside_the_desk(current_user):
         return [serialize_quote_sheet_for_client(s) for s in sheets]
     return [_serialize(s) for s in sheets]
 
@@ -112,7 +117,7 @@ def create_quote_sheet(
     app_id: str,
     data: QuoteSheetCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role("admin", "broker", "referrer")),
+    current_user: User = Depends(require_role("admin", "broker")),
     tenant_id: str = Depends(get_tenant_id),
 ):
     app = _get_application(db, app_id, tenant_id)
@@ -159,12 +164,12 @@ def get_quote_sheet(
     check_application_access(app, current_user, db=db)
     sheet = _get_sheet(db, app_id, sheet_id)
 
-    if current_user.role.value == "client" and (
+    if _outside_the_desk(current_user) and (
         sheet.status != QuoteSheetStatus.sent or sheet.sheet_type != QuoteSheetType.client_quote
     ):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Quote sheet not found")
 
-    if current_user.role.value == "client":
+    if _outside_the_desk(current_user):
         return serialize_quote_sheet_for_client(sheet)
     return _serialize(sheet)
 
@@ -177,7 +182,7 @@ def update_quote_sheet(
     sheet_id: str,
     data: QuoteSheetUpdate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role("admin", "broker", "referrer")),
+    current_user: User = Depends(require_role("admin", "broker")),
     tenant_id: str = Depends(get_tenant_id),
 ):
     app = _get_application(db, app_id, tenant_id)
@@ -199,6 +204,10 @@ def update_quote_sheet(
         update_data["status"] = new_status
         if new_status == QuoteSheetStatus.sent:
             update_data["sent_at"] = datetime.now(timezone.utc)
+
+    update_data.pop("options", None)
+    if data.options is not None:
+        sheet.options = [QuoteOption(**opt.model_dump()) for opt in data.options]
 
     lender_id = update_data.pop("lender_id", sheet.lender_id)
     for field, value in update_data.items():
@@ -223,7 +232,7 @@ def delete_quote_sheet(
     app_id: str,
     sheet_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role("admin", "broker", "referrer")),
+    current_user: User = Depends(require_role("admin", "broker")),
     tenant_id: str = Depends(get_tenant_id),
 ):
     app = _get_application(db, app_id, tenant_id)
@@ -242,7 +251,7 @@ def duplicate_quote_sheet(
     app_id: str,
     sheet_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role("admin", "broker", "referrer")),
+    current_user: User = Depends(require_role("admin", "broker")),
     tenant_id: str = Depends(get_tenant_id),
 ):
     app = _get_application(db, app_id, tenant_id)
@@ -265,6 +274,7 @@ def duplicate_quote_sheet(
     for opt in source.options:
         new_opt = QuoteOption(
             quote_sheet_id=new_sheet.id,
+            lender_index=opt.lender_index,
             sort_order=opt.sort_order,
             is_recommended=opt.is_recommended,
             lender_name=opt.lender_name,
@@ -306,7 +316,7 @@ def add_option(
     sheet_id: str,
     data: QuoteOptionCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role("admin", "broker", "referrer")),
+    current_user: User = Depends(require_role("admin", "broker")),
     tenant_id: str = Depends(get_tenant_id),
 ):
     app = _get_application(db, app_id, tenant_id)
@@ -328,7 +338,7 @@ def update_option(
     opt_id: str,
     data: QuoteOptionUpdate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role("admin", "broker", "referrer")),
+    current_user: User = Depends(require_role("admin", "broker")),
     tenant_id: str = Depends(get_tenant_id),
 ):
     app = _get_application(db, app_id, tenant_id)
@@ -354,7 +364,7 @@ def delete_option(
     sheet_id: str,
     opt_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role("admin", "broker", "referrer")),
+    current_user: User = Depends(require_role("admin", "broker")),
     tenant_id: str = Depends(get_tenant_id),
 ):
     app = _get_application(db, app_id, tenant_id)
