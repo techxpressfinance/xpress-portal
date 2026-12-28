@@ -1,9 +1,10 @@
-import { useMemo, useRef, useState, type ReactNode, type SelectHTMLAttributes } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import api from '../api/client';
 import { useToast } from './Toast';
 import { Button, DatePicker, Input } from './ui';
 import GuarantorsField from './clients/GuarantorsField';
+import { Dropdown, FieldGroup } from './importFields';
 import { formatDate, getErrorMessage, todayIso } from '../lib/utils';
 import { ASSET_NOTES_PLACEHOLDER, ASSET_NOTES_REQUIRED, normaliseVinLines, vinLinesError } from '../lib/vin';
 import type {
@@ -36,30 +37,6 @@ const FIELDS: { key: keyof LoanSheetLoan; label: string; type: FieldType }[] = [
 ];
 const FIELD = Object.fromEntries(FIELDS.map((f) => [f.key, f])) as Record<string, (typeof FIELDS)[number]>;
 const LABEL = 'block text-[11px] font-semibold text-muted-foreground uppercase tracking-wider mb-1.5';
-
-/** A dropdown whose arrow keeps its distance from the edge, at either height. */
-function Dropdown({ compact, children, ...props }: SelectHTMLAttributes<HTMLSelectElement> & { compact?: boolean }) {
-  return (
-    <div className="relative">
-      <select {...props} className={`led-input cursor-pointer appearance-none !pr-8 ${compact ? '!h-8 !text-[12.5px]' : '!h-10 !text-[14px]'}`}>
-        {children}
-      </select>
-      <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground">
-        <path d="m4 6 4 4 4-4" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-    </div>
-  );
-}
-
-/** One titled group of fields in a loan's form. */
-function FieldGroup({ title, cols = 'sm:grid-cols-3', children }: { title: string; cols?: string; children: ReactNode }) {
-  return (
-    <section className="border-t border-border px-4 py-5 first:border-t-0 sm:px-5">
-      <h5 className="mb-3 text-[13px] font-semibold text-foreground">{title}</h5>
-      <div className={`grid grid-cols-1 gap-x-4 gap-y-4 ${cols}`}>{children}</div>
-    </section>
-  );
-}
 
 /** A loan as the desk is editing it: every field as typed. */
 interface Draft {

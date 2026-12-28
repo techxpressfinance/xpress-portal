@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 _easyocr_reader = None
 
 # Minimum character count to consider embedded text usable
-_MIN_TEXT_LENGTH = 20
+MIN_TEXT_LENGTH = 20
 
 
 def _get_easyocr_reader():
@@ -37,18 +37,25 @@ def _ocr_image_easyocr(img: Image.Image) -> str:
     return "\n".join(results).strip()
 
 
-def _ocr_image_tesseract(img: Image.Image) -> str:
+def _ocr_image_tesseract(img: Image.Image, rows: bool = False) -> str:
     """Run Tesseract on a PIL Image."""
     import pytesseract
 
-    return pytesseract.image_to_string(img).strip()
+    return pytesseract.image_to_string(img, config="--psm 6" if rows else "").strip()
 
 
-def _ocr_image(img: Image.Image) -> str:
-    """Run OCR on a PIL Image using the configured engine."""
+def ocr_image(img: Image.Image, rows: bool = False) -> str:
+    """Run OCR on a PIL Image using the configured engine. `rows` reads straight
+    across the page, for forms whose labels and values sit in columns."""
     if OCR_ENGINE == "tesseract":
-        return _ocr_image_tesseract(img)
+        return _ocr_image_tesseract(img, rows)
     return _ocr_image_easyocr(img)
+
+
+def ocr_page(page: fitz.Page, rows: bool = False) -> str:
+    """Render a scanned PDF page at 300 DPI and run OCR on it."""
+    pix = page.get_pixmap(matrix=fitz.Matrix(300 / 72, 300 / 72))
+    return ocr_image(Image.frombytes("RGB", [pix.width, pix.height], pix.samples), rows)
 
 
 def extract_text_from_file(file_path: str) -> str:
@@ -61,7 +68,7 @@ def extract_text_from_file(file_path: str) -> str:
 
     if ext in (".jpg", ".jpeg", ".png"):
         img = Image.open(file_path)
-        return _ocr_image(img)
+        return ocr_image(img)
 
     if ext == ".pdf":
         doc = fitz.open(file_path)
@@ -69,15 +76,10 @@ def extract_text_from_file(file_path: str) -> str:
         for i, page in enumerate(doc):
             # Try embedded text first (digitally-created PDFs)
             text = page.get_text().strip()
-            if len(text) >= _MIN_TEXT_LENGTH:
+            if len(text) >= MIN_TEXT_LENGTH:
                 pages.append(f"--- Page {i + 1} ---\n{text}")
             else:
-                # Scanned page — render to image and OCR
-                mat = fitz.Matrix(300 / 72, 300 / 72)  # 300 DPI
-                pix = page.get_pixmap(matrix=mat)
-                img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-                ocr_text = _ocr_image(img)
-                pages.append(f"--- Page {i + 1} ---\n{ocr_text}")
+                pages.append(f"--- Page {i + 1} ---\n{ocr_page(page)}")
         doc.close()
         return "\n\n".join(pages)
 

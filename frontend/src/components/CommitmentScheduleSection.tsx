@@ -14,6 +14,7 @@ import XpressPrintHeader from './print/XpressPrintHeader';
 import VinMatchWarning from './VinMatchWarning';
 import GuarantorsField from './clients/GuarantorsField';
 import LoanSheetImportModal from './LoanSheetImportModal';
+import PpsrImportModal from './PpsrImportModal';
 import { sameGuarantors } from '../lib/guarantors';
 import type {
   CommitmentColumn,
@@ -119,6 +120,7 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
   const [closing, setClosing] = useState<{ mode: 'resolve' | 'close'; contracts: CommitmentContractRef[]; status?: ContractClosureStatus } | null>(null);
   const [closingBusy, setClosingBusy] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [importingPpsr, setImportingPpsr] = useState(false);
   const [showClosed, setShowClosed] = useState(false);
   const pickerRef = useRef<HTMLDivElement>(null);
   const pickerMenuRef = useRef<HTMLDivElement>(null);
@@ -386,6 +388,7 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
               />
               Include paid-off loans{data?.closed.length ? ` (${data.closed.length})` : ''}
             </label>
+            {view === 'ppsr' && <Button size="sm" variant="secondary" onClick={() => setImportingPpsr(true)} disabled={!data}>Import PPSR certificates</Button>}
             <Button size="sm" variant="secondary" onClick={() => setImporting(true)} disabled={!data}>Import from Excel</Button>
             <Button size="sm" onClick={download} loading={downloading} disabled={!data}>Download</Button>
           </div>
@@ -554,6 +557,21 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
           statuses={data?.closure_statuses}
           onClose={() => setEditing(null)}
           onSaved={(next) => { setData(next); setEditing(null); onChanged?.(); }}
+        />
+      )}
+      {importingPpsr && data && (
+        <PpsrImportModal
+          base={base}
+          holderName={data.holder.name}
+          schedule={data}
+          onClose={() => setImportingPpsr(false)}
+          onImported={(next, added, updated) => {
+            setData(next);
+            setImportingPpsr(false);
+            const parts = [updated && `${updated} loan${updated === 1 ? '' : 's'} updated`, added && `${added} added`].filter(Boolean);
+            toast(parts.length ? `PPSR: ${parts.join(', ')}` : 'Those registrations were already on the schedule', 'success');
+            onChanged?.();
+          }}
         />
       )}
       {importing && data && (

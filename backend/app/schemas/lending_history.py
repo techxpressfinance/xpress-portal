@@ -169,3 +169,16 @@ class LoanSheetLine(CommitmentLineCreate):
 class LoanSheetImport(BaseModel):
     file_name: Optional[str] = Field(default=None, max_length=300)
     loans: list[LoanSheetLine] = Field(min_length=1, max_length=500)
+
+
+class PpsrRegistrationLine(CommitmentLineUpdate):
+    """One registration from a PPSR certificate, as the desk left it."""
+
+    key: str = Field(min_length=1, max_length=40)
+    # The loan it goes on; without one it becomes a new line.
+    line_id: Optional[str] = Field(default=None, max_length=36)
+
+
+class PpsrImport(BaseModel):
+    file_names: list[str] = Field(default_factory=list, max_length=50)
+    registrations: list[PpsrRegistrationLine] = Field(min_length=1, max_length=500)

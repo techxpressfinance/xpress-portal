@@ -19,15 +19,17 @@ from app.schemas.lending_history import (
     CommitmentLineUpdate,
     ContractClosure,
     LoanSheetImport,
+    LoanSheetLine,
+    PpsrImport,
     PreviousContractClosure,
 )
 from app.services import commitment_schedule as schedules
 from app.services import contract_registry as registry
-from app.services import loan_sheet_import
+from app.services import loan_sheet_import, ppsr_certificate
 from app.services.lending_guarantors import set_guarantors
 from app.services.activity_log import log_activity
 from app.services.tenant_scope import get_tenant_id
-from app.services.upload_validation import safe_filename
+from app.services.upload_validation import MAX_ATTACHMENT_SIZE, safe_filename, validate_attachment
 from app.services.vin import NOTES_REQUIRED_MESSAGE
 
 router = APIRouter(prefix="/api/commitment-schedules", tags=["commitment-schedules"])
@@ -81,7 +83,7 @@ def reopen_contract(
 
 
 def _resolve_duplicates(
-    db: Session, entry: LendingHistoryEntry, before: tuple[set[str], str | None],
+    db: Session, entry: LendingHistoryEntry, before: tuple[set[str], set[str]],
     closures: list[PreviousContractClosure] | None, keep: bool, user_id: str, tenant_id: str,
 ) -> None:
     """Enforce one live contract per VIN / PPSR charge for identifiers newly on
@@ -90,7 +92,7 @@ def _resolve_duplicates(
     vins, ppsr = registry.identifiers(entry)
     old_vins, old_ppsr = before
     new_vins = vins - old_vins
-    new_ppsr = ppsr if ppsr and ppsr != old_ppsr else None
+    new_ppsr = ppsr - old_ppsr
     conflicts = registry.find_conflicts(db, tenant_id, new_vins, new_ppsr, exclude_id=entry.id)
     if not conflicts:
         return
@@ -190,7 +192,7 @@ def add_other_commitment(
     # A contract entered as already paid off / refinanced holds no VIN or PPSR
     # charge to clash over.
     if not entry.closure_status:
-        _resolve_duplicates(db, entry, (set(), None), data.close_previous, data.keep_duplicates, current_user.id, tenant_id)
+        _resolve_duplicates(db, entry, (set(), set()), data.close_previous, data.keep_duplicates, current_user.id, tenant_id)
     log_activity(db, current_user.id, "commitment_added", holder_type, holder.id,
                  {"lender": entry.lender_name, "amount": entry.amount}, tenant_id=tenant_id)
     db.commit()
@@ -294,6 +296,97 @@ def import_loan_sheet(
                  tenant_id=tenant_id)
     db.commit()
     return {"imported": len(added), "schedule": schedules.build(db, holder, tenant_id)}
+
+
+# ── Import from PPSR search certificates ─────────────────────────────
+
+@router.post("/{holder_type}/{holder_id}/ppsr/preview")
+def preview_ppsr_certificate(
+    request: Request,
+    holder_type: str,
+    holder_id: str,
+    file: UploadFile,
+    db: Session = Depends(get_db),
+    _current_user: User = Depends(require_role("admin", "broker")),
+    tenant_id: str = Depends(get_tenant_id),
+):
+    """Read a certificate and return its registrations, each with the loan it
+    looks to belong to. Saves nothing — not even the file."""
+    import_preview_limiter.check(request)
+    holder = schedules.get_holder(db, holder_type, holder_id, tenant_id)
+    name = safe_filename(file.filename or "")
+    content = file.file.read(MAX_ATTACHMENT_SIZE + 1)
+    ext = validate_attachment(name, content)
+    try:
+        found, scanned = ppsr_certificate.read_certificate(content, ext)
+    except ppsr_certificate.CertificateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    lines = [ppsr_certificate.as_line(reg, str(n), n, f"From {name}") for n, reg in enumerate(found, start=1)]
+    return {
+        "file_name": name,
+        "scanned": scanned,
+        "registrations": ppsr_certificate.annotate(db, lines, holder, tenant_id),
+    }
+
+
+@router.post("/{holder_type}/{holder_id}/ppsr", status_code=status.HTTP_201_CREATED)
+def import_ppsr(
+    holder_type: str,
+    holder_id: str,
+    data: PpsrImport,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role("admin", "broker")),
+    tenant_id: str = Depends(get_tenant_id),
+):
+    """Save the registrations the desk ticked, all of them or none: onto the loan
+    chosen for each, or as a new line."""
+    holder = schedules.get_holder(db, holder_type, holder_id, tenant_id)
+    problems: list[dict] = []
+    saved: list[tuple[str, bool, LendingHistoryEntry, tuple[set[str], set[str]]]] = []
+    added = updated = 0
+    for reg in data.registrations:
+        values = reg.model_dump(exclude_unset=True, exclude={"line_id"})
+        try:
+            if reg.line_id:
+                entry = _get_line(db, holder, reg.line_id, tenant_id)
+                before = registry.identifiers(entry)
+                updated += ppsr_certificate.fill(entry, values)
+                db.flush()
+            else:
+                if not (reg.lender_name or "").strip() or reg.amount is None:
+                    raise ValueError("Enter the lender and the amount financed, or choose the loan it belongs to")
+                before = (set(), set())
+                entry = _new_line(db, holder, LoanSheetLine(**values), current_user.id, tenant_id)
+                added += 1
+            saved.append((reg.key, reg.keep_duplicates, entry, before))
+        except HTTPException as exc:
+            problems.append({"key": reg.key, "message": str(exc.detail)})
+        except ValueError as exc:
+            problems.append({"key": reg.key, "message": str(exc)})
+    if not problems:
+        # One live contract per VIN / PPSR charge, for what is newly on each loan.
+        kept = {entry.id for _, keep, entry, _ in saved if keep}
+        for key, _, entry, (old_vins, old_ppsr) in saved:
+            if entry.closure_status or entry.id in kept:
+                continue
+            vins, ppsr = registry.identifiers(entry)
+            clashes = [(o, m) for o, m in registry.find_conflicts(db, tenant_id, vins - old_vins, ppsr - old_ppsr, entry.id)
+                       if o.id not in kept]
+            if clashes:
+                problems.append({"key": key, "message": "; ".join(
+                    f"{', '.join(m)} is also on {registry.holder_label(o)}'s running {o.lender_name} loan" for o, m in clashes),
+                    "duplicate": True})
+    if problems:
+        db.rollback()
+        raise HTTPException(status_code=409, detail={
+            "code": "import_problems",
+            "message": f"Nothing was saved — {len(problems)} registration{'s need' if len(problems) != 1 else ' needs'} attention.",
+            "problems": problems,
+        })
+    log_activity(db, current_user.id, "ppsr_imported", holder_type, holder.id,
+                 {"files": data.file_names, "added": added, "updated": updated}, tenant_id=tenant_id)
+    db.commit()
+    return {"added": added, "updated": updated, "schedule": schedules.build(db, holder, tenant_id)}
 
 
 END_DATE_REQUIRED = "Choose the date the loan was paid off, sold or refinanced"

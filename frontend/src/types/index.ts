@@ -2605,6 +2605,37 @@ export interface CommitmentTotals {
   annual_repayment: number;
 }
 
+/** One registration read off a PPSR certificate (services/ppsr_certificate.py). */
+export interface PpsrRegistration {
+  key: string;
+  row: number;
+  include: boolean;
+  ppsr_charge_number: string | null;
+  ppsr_change_number: string | null;
+  /** The lender's ACN. */
+  ppsr_organisation_identifier: string | null;
+  lender_name: string;
+  start_date: string | null;
+  registration_end: string | null;
+  vin: string | null;
+  serial_numbers: string | null;
+  asset_description: string | null;
+  /** The register's own class of property, e.g. "Commercial · Motor Vehicle". */
+  collateral: string | null;
+  notes: string;
+  /** The loan it looks to belong to, and what gave it away. */
+  line_id: string | null;
+  match: string | null;
+  issues: { text: string; field: string | null; value: string | null }[];
+}
+
+export interface PpsrPreview {
+  file_name: string;
+  /** Read by OCR rather than from the PDF's own text. */
+  scanned: boolean;
+  registrations: PpsrRegistration[];
+}
+
 /** The two readings of the same lines: the loan-by-loan schedule, or the PPSR sheet. */
 export type CommitmentView = 'schedule' | 'ppsr';
 
