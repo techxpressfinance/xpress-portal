@@ -5,7 +5,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import and_, or_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from app.database import get_db
 from app.middleware.auth import get_current_user, require_role
@@ -19,6 +19,7 @@ from app.schemas.application_note import (
     ApplicationNoteCreate,
     ApplicationNoteOut,
     ApplicationNoteUpdate,
+    NoteApplicantUpdate,
     NoteSharesUpdate,
     ScratchpadOut,
     ScratchpadUpdate,
@@ -27,6 +28,7 @@ from app.schemas.application_note import (
 from app.services.access_control import check_application_access
 from app.services.activity_log import log_activity
 from app.services.note_share_targets import record_name, share_targets
+from app.services.qa_sharing import APPLICANT_LABEL, applicant_record, qa_share_targets, share_key
 from app.services.tenant_scope import get_tenant_id
 
 router = APIRouter(prefix="/api/applications", tags=["application-notes"])
@@ -50,8 +52,30 @@ def share_out(share: ApplicationNoteShare) -> dict:
     }
 
 
+def _applicant_share(note: ApplicationNote) -> Optional[ApplicationNoteShare]:
+    """The share that marks a lender's question as the applicant's, if it has one."""
+    if note.category != "lender_qa" or not note.shares:
+        return None
+    applicant = applicant_record(object_session(note), note.application)
+    return next((sh for sh in note.shares if share_key(sh) == applicant), None)
+
+
+def _mark_for_applicant(db: Session, note: ApplicationNote, application: LoanApplication, user_id: str) -> None:
+    applicant = applicant_record(db, application)
+    if applicant is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Link the applicant to a client or entity record first")
+    kind, record_id = applicant
+    note.shares.append(ApplicationNoteShare(
+        tenant_id=application.tenant_id,
+        contact_id=record_id if kind == "contact" else None,
+        organization_id=record_id if kind == "organization" else None,
+        relationship_label=APPLICANT_LABEL, shared_by_id=user_id, shared_at=datetime.now(timezone.utc),
+    ))
+
+
 def _note_to_out(note: ApplicationNote) -> dict:
     submission = note.lender_submission
+    marked = _applicant_share(note)
     return {
         "id": note.id,
         "application_id": note.application_id,
@@ -68,7 +92,8 @@ def _note_to_out(note: ApplicationNote) -> dict:
         "answer": note.answer,
         "answered_at": note.answered_at,
         "answered_by_name": note.answered_by.full_name if note.answered_by else None,
-        "shared_with": [share_out(sh) for sh in sorted(note.shares, key=lambda sh: sh.shared_at)],
+        "shared_with": [share_out(sh) for sh in sorted(note.shares, key=lambda sh: sh.shared_at) if sh is not marked],
+        "for_applicant": marked is not None,
         "created_at": note.created_at,
         "updated_at": note.updated_at,
         "updated_by_name": note.updated_by.full_name if note.updated_by else None,
@@ -200,6 +225,8 @@ def create_note(
         answered_by_id=current_user.id if answer else None,
         tenant_id=tenant_id,
     )
+    if category == "lender_qa" and data.for_applicant:
+        _mark_for_applicant(db, note, application, current_user.id)
     db.add(note)
     db.flush()
     log_activity(db, current_user.id, "note_added", "application", app_id, {"visibility": note.visibility, "category": category}, tenant_id=tenant_id)
@@ -298,19 +325,55 @@ def delete_note(
     db.commit()
 
 
-@router.get("/{app_id}/notes/share-targets", response_model=list[ShareTargetOut])
-def list_share_targets(
+def _targets(db: Session, application: LoanApplication, category: Optional[str]) -> list:
+    return qa_share_targets(db, application) if category == "lender_qa" else share_targets(db, application)
+
+
+@router.put("/{app_id}/notes/{note_id}/applicant", response_model=ApplicationNoteOut)
+def set_note_for_applicant(
     app_id: str,
+    note_id: str,
+    data: NoteApplicantUpdate,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role("admin", "broker")),
     tenant_id: str = Depends(get_tenant_id),
 ):
-    """The contacts and entities related to this loan that a note can be shared with."""
+    """Mark a lender's question as the applicant's, so it shows on all their
+    applications, or put it back to this application only."""
+    application = _get_application(db, app_id, tenant_id)
+    check_application_access(application, current_user, db=db)
+    note = db.query(ApplicationNote).filter(
+        ApplicationNote.id == note_id, ApplicationNote.application_id == app_id, ApplicationNote.category == "lender_qa",
+    ).first()
+    if not note:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lender question not found")
+    marked = _applicant_share(note)
+    if data.for_applicant != (marked is not None):
+        if marked is not None:
+            note.shares.remove(marked)
+        else:
+            _mark_for_applicant(db, note, application, current_user.id)
+        log_activity(db, current_user.id, "lender_qa_for_applicant" if data.for_applicant else "lender_qa_for_application",
+                     "application", app_id, {"note_id": note_id}, tenant_id=tenant_id)
+        db.commit()
+        db.refresh(note)
+    return _note_to_out(note)
+
+
+@router.get("/{app_id}/notes/share-targets", response_model=list[ShareTargetOut])
+def list_share_targets(
+    app_id: str,
+    category: Optional[str] = Query(None, description="lender_qa has its own rule: a director or guarantor in common"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role("admin", "broker")),
+    tenant_id: str = Depends(get_tenant_id),
+):
+    """The contacts and entities a note on this loan can be shared with."""
     application = _get_application(db, app_id, tenant_id)
     check_application_access(application, current_user, db=db)
     return [
         {"type": t.type, "id": t.id, "name": t.name, "group": t.group, "relationship": t.label}
-        for t in share_targets(db, application)
+        for t in _targets(db, application, category)
     ]
 
 
@@ -338,11 +401,14 @@ def set_note_shares(
     if wanted and "personal" in note.visibility.split(","):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="A note kept to yourself can't be shared")
 
-    allowed = {t.key: t for t in share_targets(db, application)}
-    current = {("contact", sh.contact_id) if sh.contact_id else ("organization", sh.organization_id): sh for sh in note.shares}
+    allowed = {t.key: t for t in _targets(db, application, note.category)}
+    marked = _applicant_share(note)  # set on its own, never through this list
+    current = {share_key(sh): sh for sh in note.shares if sh is not marked}
     # A share already made stays allowed after its record leaves the loan.
     if wanted - set(allowed) - set(current):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="You can only share a note with people and entities on this loan")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=(
+            "A lender question can only be shared where there is a director or guarantor in common" if note.category == "lender_qa"
+            else "You can only share a note with people and entities on this loan"))
 
     added = [k for k in wanted if k not in current]
     removed = [k for k in current if k not in wanted]

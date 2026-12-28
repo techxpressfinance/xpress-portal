@@ -12,6 +12,9 @@ const GROUPS: { key: NoteShareGroup; label: string }[] = [
   { key: 'trust', label: 'Trust structure' },
   { key: 'guarantors', label: 'Guarantors' },
   { key: 'individuals', label: 'Individuals' },
+  // Lender Q&A only
+  { key: 'related', label: 'Related entities' },
+  { key: 'people', label: 'Their directors and guarantors' },
 ];
 
 const keyOf = (t: { type: string; id: string }) => `${t.type}:${t.id}`;
@@ -20,7 +23,9 @@ const keyOf = (t: { type: string; id: string }) => `${t.type}:${t.id}`;
  * Share one loan note onto the contacts and entities related to the loan: the
  * borrower, a trust's trustee company, beneficiaries and other parties,
  * guaranteeing companies and the individuals on the deal. A shared note stays
- * staff-only; it shows on each record's page and in its notes history.
+ * staff-only; it shows on each record's page and in its notes history. A
+ * lender's question goes only where there is a director or guarantor in common,
+ * and shows on that entity's applications too.
  */
 export default function ShareNoteDialog({ applicationId, note, onSaved, onClose }: {
   applicationId: string;
@@ -32,10 +37,11 @@ export default function ShareNoteDialog({ applicationId, note, onSaved, onClose 
   const [targets, setTargets] = useState<NoteShareTarget[] | null>(null);
   const [chosen, setChosen] = useState<Set<string>>(() => new Set((note.shared_with ?? []).map(keyOf)));
   const [saving, setSaving] = useState(false);
+  const isQa = note.category === 'lender_qa';
 
   useEffect(() => {
     let live = true;
-    api.get<NoteShareTarget[]>(`/applications/${applicationId}/notes/share-targets`)
+    api.get<NoteShareTarget[]>(`/applications/${applicationId}/notes/share-targets`, { params: isQa ? { category: 'lender_qa' } : undefined })
       .then(({ data }) => { if (live) setTargets(data); })
       .catch((err) => {
         if (!live) return;
@@ -43,7 +49,7 @@ export default function ShareNoteDialog({ applicationId, note, onSaved, onClose 
         toast(getErrorMessage(err, 'Could not load who this note can be shared with'), 'error');
       });
     return () => { live = false; };
-  }, [applicationId, toast]);
+  }, [applicationId, isQa, toast]);
 
   const grouped = useMemo(
     () => GROUPS.map((g) => ({ ...g, rows: (targets ?? []).filter((t) => t.group === g.key) })).filter((g) => g.rows.length),
@@ -90,9 +96,11 @@ export default function ShareNoteDialog({ applicationId, note, onSaved, onClose 
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="fixed inset-0 bg-black/40 backdrop-blur-sm" onClick={() => { if (!saving) onClose(); }} />
       <div role="dialog" aria-modal="true" aria-labelledby="share-note-title" className="relative w-full max-w-lg rounded-2xl bg-background border border-border p-6 shadow-xl">
-        <h3 id="share-note-title" className="text-[17px] font-semibold text-foreground mb-1">Share note</h3>
+        <h3 id="share-note-title" className="text-[17px] font-semibold text-foreground mb-1">{isQa ? 'Share this question' : 'Share note'}</h3>
         <p className="text-[13px] text-muted-foreground mb-4">
-          Put this note on the records of people and entities related to the loan. It stays internal: only the team sees it, on each record's page and notes history.
+          {isQa
+            ? 'Only entities with a director or guarantor in common with the applicant are listed. The question and answer will show on their page and their applications. Only the team sees it.'
+            : "Put this note on the records of people and entities related to the loan. It stays internal: only the team sees it, on each record's page and notes history."}
         </p>
         <div className="rounded-xl bg-secondary/40 px-3 py-2 mb-4 text-[13px] text-foreground line-clamp-3 whitespace-pre-wrap">{note.content}</div>
 
@@ -101,7 +109,9 @@ export default function ShareNoteDialog({ applicationId, note, onSaved, onClose 
             <p className="text-[13px] text-muted-foreground px-1">Loading…</p>
           ) : grouped.length === 0 && former.length === 0 ? (
             <p className="text-[13px] text-muted-foreground px-1">
-              Nobody to share with yet. Link the borrower, guarantors, directors or the trust's parties to records first.
+              {isQa
+                ? 'No entity has a director or guarantor in common with this applicant. If one should, add the director or guarantor to both entities first.'
+                : "Nobody to share with yet. Link the borrower, guarantors, directors or the trust's parties to records first."}
             </p>
           ) : (
             grouped.map((g) => {
@@ -125,7 +135,7 @@ export default function ShareNoteDialog({ applicationId, note, onSaved, onClose 
                           <Icon className="h-4 w-4 text-muted-foreground shrink-0" />
                           <span className="min-w-0">
                             <span className="block text-[14px] text-foreground truncate">{t.name}</span>
-                            <span className="block text-[12px] text-muted-foreground truncate">{t.relationship}</span>
+                            <span className="block text-[12px] text-muted-foreground">{t.relationship}</span>
                           </span>
                         </label>
                       );
@@ -137,7 +147,7 @@ export default function ShareNoteDialog({ applicationId, note, onSaved, onClose 
           )}
           {former.length > 0 && (
             <div>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-1 mb-1">No longer on this loan</p>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-1 mb-1">{isQa ? 'Nobody in common any more' : 'No longer on this loan'}</p>
               <div className="space-y-0.5">
                 {former.map((s) => {
                   const Icon = s.type === 'organization' ? BuildingOffice2Icon : UserIcon;

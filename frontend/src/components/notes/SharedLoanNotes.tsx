@@ -73,7 +73,7 @@ export default function SharedLoanNotes({ subjectType, subjectId }: { subjectTyp
                   {isOpenQuestion(n) ? 'Awaiting answer' : 'Answered'}
                 </span>
               )}
-              {n.relationship && <span className="ml-auto">As {n.relationship}</span>}
+              {n.relationship && <span className="ml-auto">{n.relationship.startsWith('In common') ? n.relationship : `As ${n.relationship}`}</span>}
             </div>
             {n.category === 'lender_qa' ? (
               <div className="mt-2 space-y-1.5 text-[14px] text-foreground">
@@ -85,6 +85,7 @@ export default function SharedLoanNotes({ subjectType, subjectId }: { subjectTyp
             )}
             <p className="mt-2 text-[11px] text-muted-foreground">
               {n.author_name || 'Staff'} · {formatDateTime(n.created_at)}
+              {n.answered_at && ` · answered by ${n.answered_by_name || 'Staff'} ${formatDateTime(n.answered_at)}`}
               {n.shared_by_name && ` · shared by ${n.shared_by_name} ${formatDateTime(n.shared_at)}`}
             </p>
           </li>

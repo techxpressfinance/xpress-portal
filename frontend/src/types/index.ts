@@ -613,6 +613,8 @@ export interface ApplicationNote {
   answered_by_name?: string | null;
   /** Related contacts/entities this note has been shared onto (staff-only). */
   shared_with?: NoteShare[];
+  /** Lender Q&A: about the applicant, so it shows on all their applications. */
+  for_applicant?: boolean;
   created_at: string;
   updated_at: string | null;
   updated_by_name: string | null;
@@ -628,7 +630,7 @@ export interface NoteShare {
   shared_at: string | null;
 }
 
-export type NoteShareGroup = 'borrower' | 'trust' | 'guarantors' | 'individuals';
+export type NoteShareGroup = 'borrower' | 'trust' | 'guarantors' | 'individuals' | 'related' | 'people';
 
 /** A contact or entity related to a loan that its notes can be shared with. */
 export interface NoteShareTarget {
@@ -645,6 +647,14 @@ export interface SharedLoanNote extends ApplicationNote {
   shared_at: string;
   shared_by_name: string | null;
   loan: { id: string; ref: string; loan_type: LoanType; status: ApplicationStatus; name: string | null };
+}
+
+/** Lender questions from other applications that apply to this one's applicant.
+ *  No `applicant` = the application isn't linked to a client or entity record. */
+export interface ApplicantLenderQa {
+  applicant: { type: 'contact' | 'organization'; id: string; name: string } | null;
+  /** same_applicant false = shared from a related entity's application. */
+  notes: (SharedLoanNote & { same_applicant: boolean })[];
 }
 
 /** general = Deal Notes (the only kind clients/referrers can see); the rest are

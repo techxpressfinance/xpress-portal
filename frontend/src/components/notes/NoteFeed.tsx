@@ -18,7 +18,8 @@ import { useToast } from '../Toast';
 import { Button } from '../ui';
 import { formatDateTime, getErrorMessage } from '../../lib/utils';
 import { isOpenQuestion, notesForCategory, type FeedCategory } from '../../lib/notesHistory';
-import type { ApplicationNote, DeclineReason, LenderSubmission, User } from '../../types';
+import type { ApplicantLenderQa, ApplicationNote, DeclineReason, LenderSubmission, User } from '../../types';
+import ApplicantQa from './ApplicantQa';
 import ShareNoteDialog from './ShareNoteDialog';
 
 const COPY: Record<FeedCategory, { empty: string; placeholder: string; added: string; Icon: typeof DocumentTextIcon }> = {
@@ -225,6 +226,32 @@ export default function NoteFeed({
   const isStaff = currentUser?.role === 'admin' || currentUser?.role === 'broker';
   const [sharing, setSharing] = useState<ApplicationNote | null>(null);
   const [answer, setAnswer] = useState('');
+  // Lender Q&A: whether a new question is about the applicant, not just this loan.
+  const [forApplicant, setForApplicant] = useState(false);
+  const [applicantQa, setApplicantQa] = useState<ApplicantLenderQa | null>(null);
+  const [marking, setMarking] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isQa || !isStaff) return;
+    let live = true;
+    api.get<ApplicantLenderQa>(`/notes-history/application/${applicationId}/lender-qa`)
+      .then(({ data }) => { if (live) setApplicantQa(data); })
+      .catch((err) => { if (live) toast(getErrorMessage(err, "Could not load the applicant's other lender questions"), 'error'); });
+    return () => { live = false; };
+  }, [applicationId, isQa, isStaff, toast]);
+
+  const markForApplicant = async (note: ApplicationNote, on: boolean) => {
+    setMarking(note.id);
+    try {
+      const { data } = await api.put<ApplicationNote>(`/applications/${applicationId}/notes/${note.id}/applicant`, { for_applicant: on });
+      onUpdated(data);
+      toast(on ? `Now shows on all of ${applicantQa?.applicant?.name || 'the applicant'}'s applications` : 'Now on this application only', 'success');
+    } catch (err) {
+      toast(getErrorMessage(err, 'Could not change where this applies'), 'error');
+    } finally {
+      setMarking(null);
+    }
+  };
 
   const [content, setContent] = useState('');
   const [visibility, setVisibility] = useState<'broker' | 'personal'>('broker');
@@ -251,11 +278,12 @@ export default function NoteFeed({
         category,
         visibility: [category === 'general' || category === 'learning' ? visibility : 'broker'],
         ...(isDecline ? { lender_submission_id: submissionId || null, decline_reason_id: reasonId || null } : {}),
-        ...(isQa ? { lender_submission_id: submissionId || null, answer: answer.trim() || null } : {}),
+        ...(isQa ? { lender_submission_id: submissionId || null, answer: answer.trim() || null, for_applicant: forApplicant } : {}),
       });
       onCreated(data);
       setContent('');
       setAnswer('');
+      setForApplicant(false);
       setSubmissionId('');
       setReasonId('');
       toast(copy.added, 'success');
@@ -305,7 +333,10 @@ export default function NoteFeed({
   return (
     <div className="flex flex-col h-[500px] animate-in fade-in duration-200">
       <div className="flex-1 overflow-y-auto space-y-4 pr-2 mb-4 scrollbar-thin scrollbar-thumb-secondary scrollbar-track-transparent">
-        {shown.length === 0 ? (
+        {isQa && applicantQa && <ApplicantQa data={applicantQa} />}
+        {shown.length === 0 && applicantQa?.notes.length ? (
+          <p className="px-1 text-[13px] text-muted-foreground">No lender questions on this application yet</p>
+        ) : shown.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-center space-y-3 opacity-70">
             <div className="h-12 w-12 rounded-2xl bg-secondary flex items-center justify-center">
               <copy.Icon className="h-6 w-6 text-muted-foreground" />
@@ -325,7 +356,7 @@ export default function NoteFeed({
                     )}
                   </div>
                   <div className="flex items-center gap-2">
-                    {isStaff && !isPersonal && (
+                    {isStaff && !isPersonal && !isQa && (
                       <button
                         onClick={() => setSharing(note)}
                         className="opacity-0 group-hover/note:opacity-100 focus:opacity-100 transition-opacity duration-200 p-1 rounded-md hover:bg-primary/10 text-muted-foreground hover:text-primary"
@@ -410,6 +441,27 @@ export default function NoteFeed({
                       ))}
                     </div>
                   )}
+                  {isQa && isStaff && (
+                    <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border/30 pt-2.5">
+                      <label className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
+                        Applies to
+                        <select
+                          className={SELECT}
+                          value={note.for_applicant ? 'applicant' : 'application'}
+                          disabled={marking === note.id || (!note.for_applicant && !applicantQa?.applicant)}
+                          title={applicantQa && !applicantQa.applicant ? 'Link the applicant to a client or entity record first' : undefined}
+                          onChange={(e) => void markForApplicant(note, e.target.value === 'applicant')}
+                        >
+                          <option value="application">This application only</option>
+                          <option value="applicant">{applicantQa?.applicant?.name || 'The applicant'} — all their applications</option>
+                        </select>
+                      </label>
+                      <button type="button" onClick={() => setSharing(note)} className="flex items-center gap-1 text-[12px] font-medium text-primary hover:underline">
+                        <ShareIcon className="h-3.5 w-3.5" strokeWidth={2} />
+                        Share with a related entity
+                      </button>
+                    </div>
+                  )}
                   <div className="flex items-center gap-1.5 mt-2.5 pt-2.5 border-t border-border/30">
                     <LockClosedIcon className="h-3.5 w-3.5 opacity-60 shrink-0" strokeWidth={2} />
                     <span className="text-[11px] font-medium opacity-60">{isPersonal ? 'Only you' : 'Internal (Brokers only)'}</span>
@@ -480,6 +532,20 @@ export default function NoteFeed({
                 </>
               )}
             </button>
+          ) : isQa ? (
+            <label
+              className="flex items-center gap-2 text-[12px] font-medium text-muted-foreground"
+              title={applicantQa && !applicantQa.applicant ? 'Link the applicant to a client or entity record first' : undefined}
+            >
+              <input
+                type="checkbox"
+                className="h-3.5 w-3.5 accent-primary"
+                checked={forApplicant}
+                disabled={!applicantQa?.applicant}
+                onChange={(e) => setForApplicant(e.target.checked)}
+              />
+              Show on all of {applicantQa?.applicant?.name || 'the applicant'}'s applications
+            </label>
           ) : (
             <span className="flex items-center gap-1.5 text-[12px] font-medium text-muted-foreground" title="Shared with every broker and admin — never the client or a referrer">
               <UserGroupIcon className="h-3.5 w-3.5" strokeWidth={2} />
