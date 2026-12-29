@@ -358,3 +358,20 @@ def test_sheet_changes_blanks_other_clients_and_shared_vins():
         assert tc.post(f"{base}/import", json=_payload(loans), headers=h).status_code == 201
         [again] = _preview(tc, h, org_id, bare(550)).json()["sheets"][0]["loans"]
         assert not again["include"] and [c["field"] for c in again["update"]["changes"]] == ["repayment_amount"]
+
+
+def test_a_row_listed_twice_in_one_sheet_starts_unticked():
+    def ticked(*rows):
+        return [x["include"] for x in _loans([HEAD, *rows])]
+    day = datetime(2024, 1, 5)
+    # With a contract number, a VIN, both or neither, dated or not.
+    for contract, vin, start in (("CN700200", None, day), (None, V[23], day), ("CN700100", V[23], day), (None, None, day), (None, None, None)):
+        row = [1, start, "NAB", contract, "Overdraft", vin, 50000, None, 1600, 36, None, None]
+        assert ticked(row, row, row) == [True, False, False], (contract, vin, start)
+    row = [1, day, "NAB", None, "Truck", None, 50000, None, 1600, 36, None, None]
+    [_, again] = _loans([HEAD, row, row])
+    assert [i["text"] for i in again["issues"]] == ["Looks like the loan on row 2 listed again, so it starts unticked"]
+    # Alike but not the same: another VIN, asset, amount, date or contract.
+    for column, other in ((4, "Trailer"), (6, 51000), (1, datetime(2024, 2, 5)), (3, "CN700300")):
+        assert ticked(row, [*row[:column], other, *row[column + 1:]]) == [True, True], column
+    assert ticked([*row[:5], V[24], *row[6:]], [*row[:5], V[25], *row[6:]]) == [True, True]
