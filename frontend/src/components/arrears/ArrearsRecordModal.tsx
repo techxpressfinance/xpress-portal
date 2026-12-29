@@ -27,8 +27,23 @@ import type {
 } from '../../types';
 import EntityPicker from './EntityPicker';
 
+/** What a loan on the commitment schedule already says, for a new record on it. */
+export interface ArrearsPrefill {
+  schedule_line_id: string;
+  lender_name: string;
+  contract_number: string | null;
+  vin: string | null;
+  serial_number: string | null;
+  identifier_notes: string | null;
+  asset_details: string | null;
+  repayment_amount: number | null;
+  repayment_frequency: ArrearsRepaymentFrequency | null;
+}
+
 interface Props {
   record: ArrearsRecord | null;
+  /** A new record started from a loan on the schedule: filled in, and tied to it. */
+  prefill?: ArrearsPrefill | null;
   /** Pre-linked party when opened from a contact or company page. */
   fixedContact?: { id: string; name: string } | null;
   fixedOrganization?: { id: string; name: string } | null;
@@ -61,6 +76,7 @@ interface FormState {
   repayment_amount: string;
   repayment_frequency: ArrearsRepaymentFrequency | '';
   arrears_amount: string;
+  payments_missed: string;
   in_arrears_since: string;
   notes: string;
 }
@@ -99,6 +115,7 @@ const focusField = (field: RequiredField) => {
 
 export default function ArrearsRecordModal({
   record,
+  prefill,
   fixedContact,
   fixedOrganization,
   onClose,
@@ -121,14 +138,19 @@ export default function ArrearsRecordModal({
         : record.lender_name
           ? [{ lender_id: record.lender_id, lender_name: record.lender_name }]
           : []
-      : [],
-    contract_number: record?.contract_number ?? '',
-    identifier: readAssetIdentifier(record),
-    asset_details: record?.asset_details ?? '',
+      // "—" is how the schedule shows a loan with no lender recorded.
+      : prefill && prefill.lender_name !== '—' ? [{ lender_id: null, lender_name: prefill.lender_name }] : [],
+    contract_number: (record ?? prefill)?.contract_number ?? '',
+    identifier: readAssetIdentifier(record ?? (prefill && {
+      identifier_type: !prefill.vin && prefill.serial_number ? 'serial' : 'vin',
+      vin: prefill.vin, serial_number: prefill.serial_number, identifier_notes: prefill.identifier_notes,
+    })),
+    asset_details: (record ?? prefill)?.asset_details ?? '',
     file_type: record?.file_type ?? 'asset_finance',
-    repayment_amount: record?.repayment_amount != null ? String(record.repayment_amount) : '',
-    repayment_frequency: record?.repayment_frequency ?? 'monthly',
+    repayment_amount: (record ?? prefill)?.repayment_amount != null ? String((record ?? prefill)!.repayment_amount) : '',
+    repayment_frequency: (record ?? prefill)?.repayment_frequency ?? 'monthly',
     arrears_amount: record?.arrears_amount != null ? String(record.arrears_amount) : '',
+    payments_missed: record?.payments_missed != null ? String(record.payments_missed) : '',
     in_arrears_since: record?.in_arrears_since ?? today(),
     notes: record?.notes ?? '',
   }));
@@ -415,8 +437,10 @@ export default function ArrearsRecordModal({
       repayment_amount: form.repayment_amount ? Number(form.repayment_amount) : null,
       repayment_frequency: form.repayment_frequency || null,
       arrears_amount: form.arrears_amount ? Number(form.arrears_amount) : null,
+      payments_missed: form.payments_missed.trim() ? Number(form.payments_missed) : null,
       in_arrears_since: form.in_arrears_since,
       notes: form.notes.trim() || null,
+      ...(!record && prefill ? { schedule_line_id: prefill.schedule_line_id } : {}),
     };
     try {
       const { data } = record
@@ -661,6 +685,22 @@ export default function ArrearsRecordModal({
                 onChange={(e) => set('arrears_amount', e.target.value)}
                 placeholder="0.00"
               />
+            </div>
+
+            <div className="sm:max-w-[320px]">
+              <Input
+                label="Payments missed"
+                type="number"
+                min={0}
+                max={999}
+                step={1}
+                value={form.payments_missed}
+                onChange={(e) => set('payments_missed', e.target.value)}
+                placeholder={record?.payments_missed_estimate != null ? `Estimated: ${record.payments_missed_estimate}` : 'Leave blank to estimate'}
+              />
+              <p className="mt-1.5 text-[12px] text-muted-foreground">
+                From the lender’s report. Left blank, it is estimated from the amount in arrears, or from the date below.
+              </p>
             </div>
 
             <div id={FIELD_ANCHORS.in_arrears_since} className="sm:max-w-[320px]">

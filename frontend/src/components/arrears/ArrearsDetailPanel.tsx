@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import api from '../../api/client';
 import { useToast } from '../Toast';
 import { useConfirm } from '../../hooks/useConfirm';
-import { Badge, Button } from '../ui';
+import { Badge, Button, DatePicker } from '../ui';
 import { getErrorMessage } from '../../lib/utils';
 import {
   ARREARS_ACCEPT,
@@ -20,6 +20,7 @@ import {
   isEmailAttachment,
   isImageAttachment,
   lenderNames,
+  missedText,
   saveBlob,
   toDatetimeLocal,
 } from '../../lib/arrears';
@@ -547,6 +548,8 @@ export default function ArrearsDetailPanel({
   const [note, setNote] = useState('');
   const [savingNote, setSavingNote] = useState(false);
   const [flagging, setFlagging] = useState(false);
+  // Choosing the day the arrears were rectified; null = not choosing.
+  const [rectifying, setRectifying] = useState<string | null>(null);
   const [delinquentReason, setDelinquentReason] = useState('');
   const [attemptMethod, setAttemptMethod] = useState<ArrearsAttemptMethod>('phone');
   const [attemptAt, setAttemptAt] = useState(localNow);
@@ -615,9 +618,15 @@ export default function ArrearsDetailPanel({
     try {
       const { data } = await api.patch<ArrearsRecordDetail>(`/arrears/${recordId}`, payload);
       apply(data);
+      return true;
     } catch (err) {
       toast(getErrorMessage(err, 'Failed to update record'), 'error');
+      return false;
     }
+  };
+
+  const confirmRectified = async () => {
+    if (await patch({ resolved: true, rectified_on: rectifying })) setRectifying(null);
   };
 
   const confirmDelinquent = async () => {
@@ -856,7 +865,7 @@ export default function ArrearsDetailPanel({
                   {record.days_in_arrears} days · {bucketMeta?.label}
                 </p>
                 {record.resolved && (
-                  <Badge type="custom" value="resolved" label="Resolved" className="led-chip-success" />
+                  <Badge type="custom" value="resolved" label={record.rectified_on ? `Rectified ${new Date(`${record.rectified_on}T00:00:00`).toLocaleDateString('en-AU')}` : 'Resolved — date not set'} className="led-chip-success" />
                 )}
                 {record.proof_of_payment_received && (
                   <Badge type="custom" value="proof" label="Proof received" className="led-chip-info" />
@@ -865,6 +874,7 @@ export default function ArrearsDetailPanel({
               <p className="mt-1 text-[12px] text-muted-foreground">
                 {lenderNames(record)} · {fileTypeLabel(record.file_type)} · in arrears since{' '}
                 {new Date(`${record.in_arrears_since}T00:00:00`).toLocaleDateString('en-AU')}
+                {missedText(record) != null && ` · payments missed: ${missedText(record)}`}
               </p>
             </div>
 
@@ -883,10 +893,19 @@ export default function ArrearsDetailPanel({
                 <Button
                   size="sm"
                   variant={record.resolved ? 'secondary' : 'primary'}
-                  onClick={() => patch({ resolved: !record.resolved })}
+                  onClick={() => {
+                    if (!record.resolved) { setRectifying(''); return; }
+                    setRectifying(null);
+                    void patch({ resolved: false });
+                  }}
                 >
                   {record.resolved ? 'Reopen arrears' : 'Mark resolved'}
                 </Button>
+                {record.resolved && (
+                  <Button size="sm" variant="secondary" onClick={() => setRectifying(record.rectified_on ?? '')}>
+                    {record.rectified_on ? 'Change rectified date' : 'Set rectified date'}
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   variant={record.delinquent ? 'secondary' : 'danger'}
@@ -905,6 +924,17 @@ export default function ArrearsDetailPanel({
                   Edit details
                 </button>
               </div>
+
+              {rectifying !== null && (
+                <div className="flex flex-wrap items-end gap-2">
+                  <div className="w-[220px]">
+                    <DatePicker label="Rectified date" value={rectifying} onChange={setRectifying} />
+                  </div>
+                  <Button size="sm" onClick={() => void confirmRectified()} disabled={!rectifying}>Save</Button>
+                  <Button size="sm" variant="secondary" onClick={() => setRectifying(null)}>Cancel</Button>
+                  <p className="basis-full text-[12px] text-muted-foreground">The day the client caught up. The days in arrears stop counting there.</p>
+                </div>
+              )}
 
               {record.delinquent && record.delinquent_reason && (
                 <p className="rounded-lg bg-destructive/10 px-3 py-2 text-[12px] text-foreground">

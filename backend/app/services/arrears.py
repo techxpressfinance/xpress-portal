@@ -8,7 +8,10 @@ frontend/src/lib/arrears.ts.
 from __future__ import annotations
 
 import logging
+import math
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from typing import Optional, Union
 
 from app.database import SessionLocal
 from app.models.arrears import ArrearsRecord, ArrearsSnapshot
@@ -30,6 +33,12 @@ REPAYMENT_FREQUENCIES = ("weekly", "fortnightly", "monthly", "quarterly")
 AGE_BUCKETS = ("0_29", "30_59", "60_89", "90_119", "120_180", "over_180")
 ARREARS_BUCKETS = (*AGE_BUCKETS, "delinquent")
 
+# As the frontend's ARREARS_BUCKETS labels them (lib/arrears.ts).
+BUCKET_LABELS = {
+    "0_29": "0–29 days", "30_59": "30–59 days", "60_89": "60–89 days", "90_119": "90–119 days",
+    "120_180": "120–180 days", "over_180": "180+ days", "delinquent": "Delinquent",
+}
+
 # Inclusive upper day bound per band; the last band has none.
 _BAND_LIMITS = ((29, "0_29"), (59, "30_59"), (89, "60_89"), (119, "90_119"), (180, "120_180"))
 
@@ -47,11 +56,64 @@ def age_bucket(days: int) -> str:
     return "over_180"
 
 
+def days_behind(record: ArrearsRecord, as_of: date | None = None) -> int:
+    """A record's day count: running, or stopped on the day it was rectified."""
+    end = as_of or datetime.now(timezone.utc).date()
+    if record.resolved and record.rectified_on:
+        end = min(end, record.rectified_on)
+    return days_in_arrears(record.in_arrears_since, end)
+
+
+def ended_on(record: ArrearsRecord) -> Optional[date]:
+    """The day a resolved record ended: the date chosen, else the day it was
+    marked — the best there is for records resolved before the date was asked for."""
+    if not record.resolved:
+        return None
+    return record.rectified_on or (record.resolved_at.date() if record.resolved_at else None)
+
+
 def bucket_for(record: ArrearsRecord, as_of: date | None = None) -> str:
     """Reporting bucket: the manual delinquent flag wins over the age band."""
     if record.delinquent:
         return "delinquent"
-    return age_bucket(days_in_arrears(record.in_arrears_since, as_of))
+    return age_bucket(days_behind(record, as_of))
+
+
+def _periods(since: date, until: date, frequency: str) -> int:
+    """Whole repayment periods between two dates."""
+    if frequency in ("weekly", "fortnightly"):
+        return max((until - since).days, 0) // (7 if frequency == "weekly" else 14)
+    months = (until.year - since.year) * 12 + until.month - since.month
+    # A payment due on the 31st falls due on the last day of a shorter month.
+    if until.day < min(since.day, month_end(until).day):
+        months -= 1
+    return max(months, 0) // (3 if frequency == "quarterly" else 1)
+
+
+def missed_payments(
+    since: date,
+    until: date | None = None,
+    *,
+    entered: Optional[int] = None,
+    overdue: Union[Decimal, float, None] = None,
+    repayment: Union[Decimal, float, None] = None,
+    frequency: Optional[str] = None,
+) -> tuple[Optional[int], Optional[str]]:
+    """How many repayments behind a contract is, and where the figure is from.
+
+    "entered" — typed on the record, from the lender's own report. Otherwise an
+    estimate: from the "amount" overdue against one repayment (which allows for
+    anything paid since), else from the "dates" — the payment first missed plus
+    each one due since, as if none had been paid. (None, None) = not enough to say.
+    """
+    if entered is not None:
+        return entered, "entered"
+    if overdue is not None and repayment and repayment > 0:
+        # Up to 15% over a whole number is late fees and interest, not another payment.
+        return max(math.ceil(float(overdue) / float(repayment) - 0.15), 1 if overdue > 0 else 0), "amount"
+    if frequency:
+        return _periods(since, until or datetime.now(timezone.utc).date(), frequency) + 1, "dates"
+    return None, None
 
 
 def month_start(value: date) -> date:
@@ -92,10 +154,11 @@ def capture_month(db, month: date) -> int:
         if record.id in existing:
             continue
         # A record resolved before this month ended has no place in that month's
-        # book unless it was still open then; `resolved_at` tells us which.
-        if record.resolved and record.resolved_at and record.resolved_at.date() < month:
+        # book unless it was still open then.
+        ended = ended_on(record)
+        if ended and ended < month:
             continue
-        days = days_in_arrears(record.in_arrears_since, end)
+        days = days_behind(record, end)
         db.add(ArrearsSnapshot(
             tenant_id=record.tenant_id,
             arrears_record_id=record.id,

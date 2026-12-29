@@ -1982,12 +1982,19 @@ export interface ArrearsRecord {
   repayment_amount: number | null;
   repayment_frequency: ArrearsRepaymentFrequency | null;
   arrears_amount: number | null;
+  /** Typed from the lender's report; the estimate stands in when null. */
+  payments_missed: number | null;
+  payments_missed_estimate: number | null;
+  /** The loan on the commitment schedule, when chosen by hand rather than matched. */
+  schedule_line_id: string | null;
   in_arrears_since: string;
   /** Derived server-side from in_arrears_since — never stored, never stale. */
   days_in_arrears: number;
   bucket: ArrearsBucket;
   resolved: boolean;
   resolved_at: string | null;
+  /** The day the client caught up, as the desk chose it; the day count stops there. */
+  rectified_on: string | null;
   proof_of_payment_received: boolean;
   proof_received_at: string | null;
   delinquent: boolean;
@@ -2541,8 +2548,37 @@ export interface CommitmentColumn {
   key: string;
   label: string;
   kind: CommitmentColumnKind;
-  group: 'loan' | 'ppsr';
+  group: 'loan' | 'ppsr' | 'arrears' | 'referrer';
   default: boolean;
+  /** 'arrears' = in a download only when arrears are asked for; 'never' = on screen only. */
+  download?: 'arrears' | 'never';
+}
+
+/** An arrears record as the commitment schedule shows it, tied to its loan. */
+export interface ScheduleArrears {
+  id: string;
+  resolved: boolean;
+  /** The day the client caught up; null on a resolved record = not set. */
+  rectified_on: string | null;
+  lender_name: string;
+  contract_number: string | null;
+  vin: string | null;
+  in_arrears_since: string;
+  days_in_arrears: number;
+  bucket: ArrearsBucket;
+  arrears_amount: number | null;
+  payments_missed: number | null;
+  /** Typed on the record, or what the estimate was worked out from. */
+  missed_basis: 'entered' | 'amount' | 'dates' | null;
+  matched_by: string | null;
+}
+
+/** Referrer commission beside a schedule — GET /ledger/commitment-schedule/….
+ *  Payment fields on a share are present for the ledger's owner only. */
+export interface ScheduleCommissions {
+  access: boolean;
+  is_owner: boolean;
+  lines: Record<string, { shares: LedgerShare[]; ledger_only: boolean }>;
 }
 
 export type ContractClosureStatus = 'paid_off' | 'sold' | 'refinanced';
@@ -2616,6 +2652,17 @@ export interface CommitmentRow {
   asset_price_ex_gst: number | null;
   gst_claimed: number | null;
   tax_invoice_date: string | null;
+  /** From the arrears book; null when nothing is recorded there. "3 (est.)" when worked out. */
+  payments_missed: string | null;
+  arrears_amount: number | null;
+  days_in_arrears: number | null;
+  in_arrears_since: string | null;
+  rectified_on: string | null;
+  arrears_status: string | null;
+  /** Every arrears record on this loan: open ones first, longest-running leading. */
+  arrears: ScheduleArrears[];
+  /** The partner credited with the deal — on screen only. */
+  referrer_name: string | null;
   // Editing only — never on an export.
   edit: {
     repayment_amount: number | null;
@@ -2637,6 +2684,7 @@ export interface CommitmentTotals {
   amount: number;
   monthly_repayment: number;
   balloon: number;
+  arrears_amount: number;
   annual_repayment: number;
 }
 
@@ -2695,6 +2743,8 @@ export interface CommitmentSchedule {
   closed_sections: { key: 'ours' | 'other'; title: string; rows: CommitmentRow[]; totals: CommitmentTotals }[];
   closure_statuses: { value: ContractClosureStatus; label: string }[];
   totals: CommitmentTotals;
+  /** This client's arrears records that couldn't be placed on one of the loans. */
+  arrears_untied: ScheduleArrears[];
 }
 
 /** One loan read from an uploaded loan sheet, before the desk confirms it. */

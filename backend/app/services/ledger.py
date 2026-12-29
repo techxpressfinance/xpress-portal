@@ -76,11 +76,13 @@ from app.models.ledger import (
     LedgerSettings,
 )
 from app.models.lender import Lender
+from app.models.lending_history_entry import LendingHistoryEntry
 from app.models.loan_application import APPLICANT_TYPE_INDIVIDUAL, ApplicationStatus, LoanApplication
 from app.models.quote_sheet import QuoteSheet, QuoteSheetType
 from app.models.settled_deal_snapshot import SettledDealSnapshot
 from app.models.tenant import Tenant
 from app.models.user import User, UserRole
+from app.services.dedupe import normalize_org_name, strip_org_suffixes
 from app.services.loan_category import (
     CATEGORY_LOAN_TYPES,
     CONSUMER_SUB_TYPES,
@@ -1470,6 +1472,54 @@ def redact_totals(t: dict, access: LedgerAccess) -> dict:
 
 def visible_columns(access: LedgerAccess) -> list[dict]:
     return [c for c in COLUMNS if (c["scope"] == "payments" and access.is_owner) or (c["scope"] != "payments" and access.can(c["scope"]))]
+
+
+# ── Commission beside a commitment schedule ──────────────────────────────
+
+_SCHEDULE_MATCH_DAYS = 31
+
+
+def _match_names(*names: Optional[str]) -> set[str]:
+    """Names as compared: no case, punctuation or "Pty Ltd"; "A & B" is A, B and both."""
+    parts = [p for n in names if n for p in (n, *n.split("&"))]
+    return {strip_org_suffixes(normalize_org_name(p)) for p in parts} - {""}
+
+
+def _ledger_only_matches(lines: list[LendingHistoryEntry], deals: list[LedgerDeal], holder_name: str) -> dict[str, LedgerDeal]:
+    """The ledger-only deal behind each loan we arranged before the portal, by
+    line id: this holder's name, the same amount, settled within a month. Only
+    where it is one loan to one deal — a guess would show the wrong commission."""
+    holder = _match_names(holder_name)
+    pairs = [
+        (line, deal) for deal in deals
+        if deal.finance_amount is not None and deal.manual_settled_on
+        and holder & _match_names(deal.manual_customer_name, deal.manual_entity_name)
+        for line in lines
+        if line.start_date and abs(float(deal.finance_amount) - (line.amount or 0)) <= 1
+        and abs((line.start_date - deal.manual_settled_on).days) <= _SCHEDULE_MATCH_DAYS
+    ]
+    return {
+        line.id: deal for line, deal in pairs
+        if sum(x.id == line.id for x, _ in pairs) == 1 and sum(d.id == deal.id for _, d in pairs) == 1
+    }
+
+
+def schedule_commissions(db: Session, access: LedgerAccess, lines: list[LendingHistoryEntry], holder_name: str) -> dict[str, dict]:
+    """Referrer commission for the loans on one holder's schedule, by line id,
+    redacted for the viewer. Referrers only: staff cuts stay in the ledger."""
+    ours = [line for line in lines if line.is_ours]
+    by_app = {line.application_id: line.id for line in ours if line.application_id}
+    apps = settled_applications(db, access.tenant_id, None, None, by_app) if by_app else []
+    before_portal = [line for line in ours if not line.application_id]
+    matched = _ledger_only_matches(
+        before_portal, manual_deals(db, access.tenant_id, None, None), holder_name) if before_portal else {}
+    line_of = {**by_app, **{deal.application_id: line_id for line_id, deal in matched.items()}}
+    out = {}
+    for row in build_rows(db, access.tenant_id, apps, matched.values()):
+        shares = [s for s in redact_row(row, access).get("shares", []) if s["payee_kind"] == "referrer"]
+        if shares:
+            out[line_of[row["application_id"]]] = {"shares": shares, "ledger_only": row["is_manual"]}
+    return out
 
 
 # ── Referrers ────────────────────────────────────────────────────────────

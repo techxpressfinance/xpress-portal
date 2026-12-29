@@ -6,7 +6,8 @@ import { useToast } from './Toast';
 import { useConfirm } from '../hooks/useConfirm';
 import { Button, Card, DatePicker, Input, Select } from './ui';
 import { formatDate, getErrorMessage, toLocalDateInput, todayIso } from '../lib/utils';
-import { saveBlob } from '../lib/arrears';
+import { bucketClass, bucketLabel, saveBlob } from '../lib/arrears';
+import { SHARE_STATUS_LABEL } from '../lib/ledger';
 import { ASSET_NOTES_PLACEHOLDER, ASSET_NOTES_REQUIRED, vinLinesError } from '../lib/vin';
 import { downloadElementPdf } from '../lib/pdfExport';
 import { A4_PRINT_WIDTH_PX, PRINT_INSET } from '../lib/printPage';
@@ -17,9 +18,12 @@ import LoanSheetImportModal from './LoanSheetImportModal';
 import PpsrImportModal from './PpsrImportModal';
 import IdentifierFields from './IdentifierFields';
 import AssetReleaseDialog, { assetsOf } from './AssetReleaseDialog';
+import ArrearsDetailPanel from './arrears/ArrearsDetailPanel';
+import ArrearsRecordModal, { type ArrearsPrefill } from './arrears/ArrearsRecordModal';
 import { sameGuarantors } from '../lib/guarantors';
 import { BROKERAGE_NAME } from '../lib/constants';
 import type {
+  ArrearsRecord,
   AssetRelease,
   CommitmentColumn,
   CommitmentContractRef,
@@ -31,6 +35,8 @@ import type {
   ContractClosureStatus,
   GuarantorRef,
   RepaymentFrequency,
+  ScheduleArrears,
+  ScheduleCommissions,
 } from '../types';
 
 type Format = 'xlsx' | 'pdf';
@@ -40,7 +46,18 @@ const SECTION_TONE: Record<SectionKey, { band: string; tint: string; screen: str
   ours: { band: '#1f2a44', tint: '#e3e8f2', screen: 'border-l-[#1f2a44] bg-[#1f2a44]/[0.04]' },
   other: { band: '#7a5a12', tint: '#f6eedc', screen: 'border-l-[#b8860b] bg-[#b8860b]/[0.06]' },
 };
-const TOTALLED = new Set(['amount', 'monthly_repayment', 'balloon']);
+const TOTALLED = new Set(['amount', 'monthly_repayment', 'balloon', 'arrears_amount']);
+// Offered only to someone the private ledger lets see referrer commission; the
+// figures come from the ledger's own endpoint, never with the schedule.
+const COMMISSION_COLUMN: CommitmentColumn = {
+  key: 'referrer_commission', label: 'Referrer commission', kind: 'text', group: 'referrer', default: true, download: 'never',
+};
+const COLUMN_GROUPS = [
+  ['Loan details', 'loan'],
+  ['PPSR & tax', 'ppsr'],
+  ['Arrears — downloaded only if ticked', 'arrears'],
+  ['Referrer — on screen only', 'referrer'],
+] as const;
 // One view, column choice (per view) and format for the desk, remembered across holders.
 const COLUMNS_KEY: Record<CommitmentView, string> = {
   schedule: 'commitment-schedule-columns',
@@ -96,13 +113,15 @@ function writeStored(key: string, value: unknown) {
  *  arranged under our own name, then commitments held elsewhere — same columns,
  *  and who arranged an outside loan is never shown. The desk picks the columns
  *  and downloads it as Excel or PDF. Mounted on the contact and entity pages. */
-export default function CommitmentScheduleSection({ holderType, holderId, refreshKey = 0, onChanged }: {
+export default function CommitmentScheduleSection({ holderType, holderId, refreshKey = 0, onChanged, onArrearsChanged }: {
   holderType: CommitmentHolderType;
   holderId: string;
   /** Bump to reload — the page changed these same loans elsewhere (lending history). */
   refreshKey?: number;
   /** A line was added, edited, removed, closed or reopened here. */
   onChanged?: () => void;
+  /** An arrears record was added, changed or tied to a loan here. */
+  onArrearsChanged?: () => void;
 }) {
   const { toast } = useToast();
   const confirm = useConfirm();
@@ -117,6 +136,12 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
   const [format, setFormat] = useState<Format>(() => readStored<Format>(FORMAT_KEY) === 'pdf' ? 'pdf' : 'xlsx');
   // Paid-off loans in the download (both views), in their own sections after the totals.
   const [includeClosed, setIncludeClosed] = useState(() => readStored<boolean>(CLOSED_KEY) === true);
+  // Arrears in the download. Deliberately not remembered: a schedule goes to
+  // lenders, so it is a choice each time, never left on from the last client.
+  const [includeArrears, setIncludeArrears] = useState(false);
+  const [commissions, setCommissions] = useState<ScheduleCommissions | null>(null);
+  const [openArrears, setOpenArrears] = useState<string | null>(null);
+  const [arrearsForm, setArrearsForm] = useState<{ record: ArrearsRecord | null; prefill?: ArrearsPrefill } | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [editing, setEditing] = useState<{ row: CommitmentRow | null; section: SectionKey } | null>(null);
@@ -147,6 +172,28 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
     }
   }, [base, toast]);
   useEffect(() => { void load(); }, [load, refreshKey]);
+
+  // After the schedule, which is what creates the lines for newly settled deals.
+  useEffect(() => {
+    if (!data) return;
+    let stale = false;
+    api.get<ScheduleCommissions>(`/ledger/commitment-schedule/${holderType}/${holderId}`)
+      .then(({ data: next }) => { if (!stale) setCommissions(next); })
+      .catch(() => { if (!stale) setCommissions(null); });
+    return () => { stale = true; };
+  }, [data, holderType, holderId]);
+
+  const arrearsChanged = () => { void load(); onArrearsChanged?.(); };
+
+  const tieArrears = async (recordId: string, lineId: string) => {
+    try {
+      await api.patch(`/arrears/${recordId}`, { schedule_line_id: lineId });
+      toast('Arrears tied to the loan', 'success');
+      arrearsChanged();
+    } catch (err) {
+      toast(getErrorMessage(err, 'Failed to tie the arrears to that loan'), 'error');
+    }
+  };
 
   useEffect(() => {
     if (!pickerOpen) return;
@@ -181,11 +228,16 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
     };
   }, [pickerOpen]);
 
-  const allColumns = useMemo(() => data?.columns ?? [], [data]);
+  const allColumns = useMemo(
+    () => (data ? [...data.columns, ...(commissions?.access ? [COMMISSION_COLUMN] : [])] : []),
+    [data, commissions],
+  );
   const viewSpec = data?.views?.find((v) => v.key === view);
   const viewDefaults = useMemo(
-    () => viewSpec?.columns ?? allColumns.filter((c) => c.default).map((c) => c.key),
-    [viewSpec, allColumns],
+    () => viewSpec
+      ? [...viewSpec.columns, ...(commissions?.access && viewSpec.columns.includes('referrer_name') ? [COMMISSION_COLUMN.key] : [])]
+      : allColumns.filter((c) => c.default).map((c) => c.key),
+    [viewSpec, allColumns, commissions],
   );
   // Display order: the view's own columns in its order, then any extras the
   // desk ticks, in the schedule's natural order.
@@ -200,6 +252,9 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
     return picked?.length ? picked : viewDefaults;
   }, [allColumns, chosen, viewDefaults]);
   const visible = ordered.filter((c) => visibleKeys.includes(c.key));
+  // What a download prints. The server holds Excel to the same rule.
+  const printable = visible.filter((c) => !c.download || (c.download === 'arrears' && includeArrears));
+  const showsArrears = visible.some((c) => c.group === 'arrears');
 
   const toggleColumn = (key: string) => {
     const next = visibleKeys.includes(key) ? visibleKeys.filter((k) => k !== key) : [...visibleKeys, key];
@@ -218,12 +273,21 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
 
   const download = async () => {
     if (!data) return;
+    if (!printable.length) {
+      toast('None of the columns showing can be downloaded — add one under Columns', 'error');
+      return;
+    }
     setDownloading(true);
     const safeName = data.holder.name.replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-') || 'schedule';
     try {
       if (format === 'xlsx') {
         const { data: blob } = await api.get<Blob>(`${base}/xlsx`, {
-          params: { view, columns: visible.map((c) => c.key).join(','), include_closed: includeClosed || undefined },
+          params: {
+            view,
+            columns: printable.map((c) => c.key).join(','),
+            include_closed: includeClosed || undefined,
+            include_arrears: includeArrears || undefined,
+          },
           responseType: 'blob',
         });
         saveBlob(blob, `${copy.file}-${safeName}.xlsx`);
@@ -371,7 +435,7 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
                   className="fixed w-64 overflow-y-auto overscroll-contain rounded-lg border border-border bg-background p-3 shadow-lg"
                   style={{ top: pickerPos.top, bottom: pickerPos.bottom, right: pickerPos.right, maxHeight: pickerPos.maxHeight, zIndex: 'var(--z-modal)' }}
                 >
-                  {([['Loan details', 'loan'], ['PPSR & tax', 'ppsr']] as const).map(([title, group]) => (
+                  {COLUMN_GROUPS.map(([title, group]) => (
                     <div key={group} className="mb-2">
                       <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-1">{title}</div>
                       {allColumns.filter((c) => c.group === group).map((c) => (
@@ -420,6 +484,20 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
               />
               Include paid-off loans{data?.closed.length ? ` (${data.closed.length})` : ''}
             </label>
+            {showsArrears && (
+              <label
+                className="inline-flex items-center gap-1.5 text-[12.5px] text-muted-foreground cursor-pointer"
+                title="Puts the arrears columns showing below in the download. Off each time you open the page, because a schedule usually goes to a lender."
+              >
+                <input
+                  type="checkbox"
+                  checked={includeArrears}
+                  onChange={(e) => setIncludeArrears(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-[var(--led-ink)]"
+                />
+                Include arrears
+              </label>
+            )}
             {view === 'ppsr' && <Button size="sm" variant="secondary" onClick={() => setImportingPpsr(true)} disabled={!data}>Import PPSR certificates</Button>}
             <Button size="sm" variant="secondary" onClick={() => setImporting(true)} disabled={!data}>Import from Excel</Button>
             <Button size="sm" onClick={download} loading={downloading} disabled={!data}>Download</Button>
@@ -458,6 +536,12 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
                               <td key={c.key} className={`py-2 pr-3 ${c.kind === 'money' ? 'text-right tabular-nums whitespace-nowrap' : ''} ${c.kind === 'multiline' ? 'whitespace-pre-line min-w-[160px]' : ''} ${c.kind === 'term' || c.kind === 'date' ? 'whitespace-nowrap' : ''}`}>
                                 {c.key === 'lender_name' && row.application_id ? (
                                   <Link to={`/admin/applications/${row.application_id}`} className="hover:underline">{row.lender_name}</Link>
+                                ) : c.key === 'payments_missed' ? (
+                                  <MissedCell row={row} onOpen={setOpenArrears} onRecord={() => setArrearsForm({ record: null, prefill: prefillFrom(row) })} />
+                                ) : c.key === 'referrer_commission' ? (
+                                  <CommissionCell row={row} commissions={commissions} />
+                                ) : c.key === 'referrer_name' ? (
+                                  row.referrer_name || ledgerNames(row, commissions) || <span className="text-muted-foreground">—</span>
                                 ) : cellText(c, row) || <span className="text-muted-foreground">—</span>}
                                 {c.key === 'vin' && <StruckOff releases={row.releases} onUndo={(r) => void putBack(row, r)} />}
                                 {/* The last asset goes with the loan: that is its status. */}
@@ -475,6 +559,16 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
                                   title={row.duplicates.map((d) => `${d.matched.join(', ')} — ${d.holder_name} · ${d.lender_name}`).join('\n')}
                                 >
                                   Duplicate {row.duplicates.flatMap((d) => d.matched).some((m) => m.startsWith('PPSR')) ? (row.duplicates.flatMap((d) => d.matched).some((m) => m.startsWith('VIN')) ? 'VIN & PPSR' : 'PPSR') : 'VIN'}
+                                </button>
+                              )}
+                              {row.arrears[0] && !row.arrears[0].resolved && (
+                                <button
+                                  type="button"
+                                  onClick={() => setOpenArrears(row.arrears[0].id)}
+                                  className={`mr-2 rounded px-1.5 py-0.5 text-[11px] font-medium hover:underline ${bucketClass(row.arrears[0].bucket)}`}
+                                  title={arrearsTitle(row.arrears[0])}
+                                >
+                                  In arrears{row.payments_missed ? ` · ${row.payments_missed} missed` : ''}
                                 </button>
                               )}
                               {row.missing.length > 0 && (
@@ -523,7 +617,18 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
               <span>Monthly <strong className="tabular-nums">{money(data.totals.monthly_repayment)}</strong></span>
               <span>Annual <strong className="tabular-nums">{money(data.totals.annual_repayment)}</strong></span>
               <span>Balloons <strong className="tabular-nums">{money(data.totals.balloon)}</strong></span>
+              {data.totals.arrears_amount > 0 && (
+                <span className="text-[var(--led-danger,#b42318)]">Overdue <strong className="tabular-nums">{money(data.totals.arrears_amount)}</strong></span>
+              )}
             </div>
+            {data.arrears_untied.length > 0 && (
+              <UntiedArrears
+                records={data.arrears_untied}
+                rows={[...data.sections.flatMap((s) => s.rows), ...data.closed]}
+                onOpen={setOpenArrears}
+                onTie={tieArrears}
+              />
+            )}
             {data.closed.length > 0 && (
               <div className="mt-5 rounded-lg border border-border">
                 <button
@@ -595,7 +700,7 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
                 )}
               </div>
             )}
-            <PrintableSchedule id={printId} data={data} visible={visible} eyebrow={copy.heading} includeClosed={includeClosed} />
+            <PrintableSchedule id={printId} data={data} visible={printable} eyebrow={copy.heading} includeClosed={includeClosed} />
           </>
         )}
       </Card>
@@ -609,6 +714,24 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
           statuses={data?.closure_statuses}
           onClose={() => setEditing(null)}
           onSaved={(next) => { setData(next); setEditing(null); onChanged?.(); }}
+        />
+      )}
+      {openArrears && (
+        <ArrearsDetailPanel
+          recordId={openArrears}
+          onClose={() => setOpenArrears(null)}
+          onChanged={arrearsChanged}
+          onEdit={(record) => { setOpenArrears(null); setArrearsForm({ record }); }}
+        />
+      )}
+      {arrearsForm && data && (
+        <ArrearsRecordModal
+          record={arrearsForm.record}
+          prefill={arrearsForm.prefill}
+          fixedContact={holderType === 'contact' ? { id: holderId, name: data.holder.name } : null}
+          fixedOrganization={holderType === 'organization' ? { id: holderId, name: data.holder.name } : null}
+          onClose={() => setArrearsForm(null)}
+          onSaved={() => { setArrearsForm(null); arrearsChanged(); }}
         />
       )}
       {striking && (
@@ -666,6 +789,114 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
         />
       )}
     </section>
+  );
+}
+
+const arrearsTitle = (a: ScheduleArrears) => [
+  `${bucketLabel(a.bucket)} · in arrears since ${formatDate(a.in_arrears_since)}`,
+  a.arrears_amount != null ? `${money(a.arrears_amount)} overdue` : null,
+  a.missed_basis === 'amount' ? 'Payments missed estimated: amount overdue ÷ repayment' : null,
+  a.missed_basis === 'dates' ? 'Payments missed estimated from the dates, as if none has been paid since' : null,
+  a.matched_by ? `Tied to this loan: ${a.matched_by}` : null,
+].filter(Boolean).join('\n');
+
+/** A new arrears record starts from what the loan already says. A loan over
+ *  several assets starts with the first; the form takes one. */
+function prefillFrom(row: CommitmentRow): ArrearsPrefill {
+  const first = (v: string | null) => v?.split('\n').map((x) => x.trim()).find(Boolean) ?? null;
+  return {
+    schedule_line_id: row.id,
+    lender_name: row.lender_name, contract_number: row.contract_number,
+    vin: first(row.edit.vin), serial_number: first(row.edit.serial_numbers), identifier_notes: row.edit.identifier_notes,
+    asset_details: row.asset_description,
+    repayment_amount: row.edit.repayment_amount, repayment_frequency: row.edit.repayment_frequency,
+  };
+}
+
+function MissedCell({ row, onOpen, onRecord }: { row: CommitmentRow; onOpen: (id: string) => void; onRecord: () => void }) {
+  if (!row.arrears.length) {
+    return <button type="button" onClick={onRecord} className="text-[12px] text-muted-foreground underline hover:text-foreground whitespace-nowrap">Record arrears</button>;
+  }
+  return (
+    <button type="button" onClick={() => onOpen(row.arrears[0].id)} title={arrearsTitle(row.arrears[0])} className="font-medium underline whitespace-nowrap">
+      {row.payments_missed ?? 'Not known'}
+    </button>
+  );
+}
+
+const ledgerNames = (row: CommitmentRow, commissions: ScheduleCommissions | null) =>
+  commissions?.lines[row.id]?.shares.map((s) => s.payee_name || 'Unnamed').join(' & ') || '';
+
+/** What the ledger says the referrer is paid on this loan; whether and when it
+ *  was paid only when the server sent it (the ledger's owner). */
+function CommissionCell({ row, commissions }: { row: CommitmentRow; commissions: ScheduleCommissions | null }) {
+  const line = commissions?.lines[row.id];
+  if (!line) return <span className="text-muted-foreground">—</span>;
+  return (
+    <ul className="space-y-1.5 min-w-[150px]">
+      {line.shares.map((s) => {
+        const when = s.status === 'paid' ? s.paid_on : s.status === 'scheduled' ? s.scheduled_on : null;
+        return (
+          <li key={s.payee_key}>
+            {/* Named when it isn't simply the referrer in the next column. */}
+            {(line.shares.length > 1 || (row.referrer_name && s.payee_name !== row.referrer_name)) && (
+              <span className="block text-[12px]">{s.payee_name || 'Unnamed'}</span>
+            )}
+            {s.comms_ex_gst
+              ? <span className="tabular-nums whitespace-nowrap">{money(s.comms_ex_gst)}{s.comms_gst ? ` + ${money(s.comms_gst)} GST` : ''}</span>
+              : <span className="text-muted-foreground">No amount entered</span>}
+            {s.status && (s.comms_ex_gst || s.status !== 'unpaid') && (
+              <span className="block text-[12px] text-muted-foreground" title={s.payment_notes || undefined}>
+                {SHARE_STATUS_LABEL[s.status]}{when ? ` ${formatDate(when)}` : ''}
+                {[s.payment_method, s.payment_reference].filter(Boolean).map((x) => ` · ${x}`).join('')}
+              </span>
+            )}
+          </li>
+        );
+      })}
+      {line.ledger_only && (
+        <li className="text-[11px] text-muted-foreground" title="This loan has no application in the portal. The ledger deal has the same client name and amount, and settled within a month of it.">Matched to a ledger deal</li>
+      )}
+    </ul>
+  );
+}
+
+/** Arrears records of this client's that match none of the loans, or more than
+ *  one: the desk says which loan each is about. */
+function UntiedArrears({ records, rows, onOpen, onTie }: {
+  records: ScheduleArrears[]; rows: CommitmentRow[]; onOpen: (id: string) => void; onTie: (recordId: string, lineId: string) => void;
+}) {
+  return (
+    <div className="mt-4 rounded-lg border border-[var(--led-warning)]/40 bg-[var(--led-warning-tint)] px-4 py-3 text-sm">
+      <p className="font-semibold">{records.length === 1 ? 'An arrears record isn’t' : `${records.length} arrears records aren’t`} on a loan yet</p>
+      <p className="text-[12.5px] text-muted-foreground">The contract number, VIN and lender didn’t point to one loan. Choose the loan, and its missed payments show above.</p>
+      <ul className="mt-2 space-y-2">
+        {records.map((r) => (
+          <li key={r.id} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <button type="button" onClick={() => onOpen(r.id)} className="text-left underline">
+              {[r.lender_name, r.contract_number, r.vin].filter(Boolean).join(' · ')}
+            </button>
+            <span className="text-[12.5px] text-muted-foreground">
+              {r.resolved ? 'rectified' : `${r.days_in_arrears} days`}{r.arrears_amount != null ? ` · ${money(r.arrears_amount)}` : ''}
+            </span>
+            <select
+              aria-label={`Loan the ${r.lender_name} arrears are on`}
+              className="led-input !h-8 !w-auto max-w-full !py-0 text-[12.5px]"
+              value=""
+              disabled={!rows.length}
+              onChange={(e) => { if (e.target.value) onTie(r.id, e.target.value); }}
+            >
+              <option value="">{rows.length ? 'Choose the loan…' : 'No loans on the schedule'}</option>
+              {rows.map((row) => (
+                <option key={row.id} value={row.id}>
+                  {[row.lender_name, row.contract_number, money(row.amount), row.closure?.label].filter(Boolean).join(' · ')}
+                </option>
+              ))}
+            </select>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

@@ -882,6 +882,7 @@ export default function ContactDetail() {
   // Lending history and the commitment schedule show the same loans: bumping
   // this reloads the schedule after a change made in lending history.
   const [scheduleKey, setScheduleKey] = useState(0);
+  const [arrearsKey, setArrearsKey] = useState(0);
   const refreshSchedule = () => setScheduleKey(k => k + 1);
   const [closingLoan, setClosingLoan] = useState<{ entry: LendingHistoryEntry; status: ContractStatus } | null>(null);
   const [closingLoanBusy, setClosingLoanBusy] = useState(false);
@@ -1080,7 +1081,7 @@ export default function ContactDetail() {
           emptyText="None of this client's applications has been credited to a referrer."
         />
       </Card></section>
-      <CommitmentScheduleSection key={`cs-${contact.id}`} holderType="contact" holderId={contact.id} refreshKey={scheduleKey} onChanged={() => { reload().catch(() => {}); }} />
+      <CommitmentScheduleSection key={`cs-${contact.id}`} holderType="contact" holderId={contact.id} refreshKey={scheduleKey} onChanged={() => { reload().catch(() => {}); }} onArrearsChanged={() => setArrearsKey((k) => k + 1)} />
       {showNotesHistory && id && <NotesHistoryModal subject={{ type: 'contact', id }} onClose={() => setShowNotesHistory(false)} />}
       {/* Companies */}
       <section id="entities" className="scroll-mt-6"><Card>
@@ -1195,7 +1196,7 @@ export default function ContactDetail() {
         </Card>
       )}
 
-      <ArrearsSection contact={{ id: contact.id, name: [contact.first_name, contact.last_name].filter(Boolean).join(' ') }} />
+      <ArrearsSection contact={{ id: contact.id, name: [contact.first_name, contact.last_name].filter(Boolean).join(' ') }} refreshKey={arrearsKey} onChanged={() => setScheduleKey((k) => k + 1)} />
 
       {editing && (
         <EditContactModal

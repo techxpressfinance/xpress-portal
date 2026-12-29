@@ -10,6 +10,7 @@ import {
   isEmailAttachment,
   isImageAttachment,
   lenderNames,
+  missedText,
 } from '../../lib/arrears';
 import type { ArrearsRecordDetail } from '../../types';
 import type { ArrearsPrintImages } from './printImages';
@@ -108,7 +109,7 @@ function RecordBlock({ record, images }: { record: ArrearsRecordDetail; images: 
         <span style={{ fontSize: 20, fontWeight: 700, color: '#111' }}>{formatMoney(record.arrears_amount)}</span>
         <span style={{ fontSize: 11, color: '#333' }}>{record.days_in_arrears} days · {bucketLabel(record.bucket)}</span>
         <span style={{ fontSize: 10, color: '#555' }}>in arrears since {new Date(`${record.in_arrears_since}T00:00:00`).toLocaleDateString('en-AU')}</span>
-        {record.resolved && <span style={{ fontSize: 9, color: '#15803d', fontWeight: 700 }}>RESOLVED</span>}
+        {record.resolved && <span style={{ fontSize: 9, color: '#15803d', fontWeight: 700 }}>{record.rectified_on ? `RECTIFIED ${new Date(`${record.rectified_on}T00:00:00`).toLocaleDateString('en-AU')}` : 'RESOLVED'}</span>}
         {record.proof_of_payment_received && <span style={{ fontSize: 9, color: '#1d4ed8', fontWeight: 700 }}>PROOF RECEIVED</span>}
         {record.delinquent && <span style={{ fontSize: 9, color: '#b91c1c', fontWeight: 700 }}>DELINQUENT</span>}
       </div>
@@ -119,6 +120,7 @@ function RecordBlock({ record, images }: { record: ArrearsRecordDetail; images: 
         <Fact k="Contract number" v={record.contract_number ?? '—'} />
         {(assetIdentifierRows(record).length ? assetIdentifierRows(record) : [['VIN', '—']]).map(([k, v]) => <Fact key={k} k={k} v={v} />)}
         <Fact k="Repayment" v={formatRepayment(record.repayment_amount, record.repayment_frequency)} />
+        <Fact k="Payments missed" v={missedText(record) ?? '—'} />
         <Fact k="Asset" v={record.asset_details ?? '—'} />
       </div>
       {record.delinquent_reason && (

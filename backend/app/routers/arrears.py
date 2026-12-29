@@ -13,14 +13,14 @@ columns.
 from __future__ import annotations
 
 import os
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Optional
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import Response
-from sqlalchemy import exists, or_, select
+from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -58,7 +58,9 @@ from app.services.activity_log import log_activity
 from app.services.arrears import (
     ARREARS_BUCKETS,
     bucket_for,
-    days_in_arrears,
+    days_behind,
+    ended_on,
+    missed_payments,
     month_end,
     month_start,
     previous_month,
@@ -142,11 +144,22 @@ def _serialize(
         arrears_amount = snapshot.arrears_amount
         repayment_amount = snapshot.repayment_amount
     else:
-        days = days_in_arrears(record.in_arrears_since, as_of)
+        days = days_behind(record, as_of)
         bucket = bucket_for(record, as_of)
         resolved, proof, delinquent = record.resolved, record.proof_of_payment_received, record.delinquent
         arrears_amount = record.arrears_amount
         repayment_amount = record.repayment_amount
+
+    # The typed count is today's, so a past month shows the estimate for that month.
+    typed = record.payments_missed if snapshot is None else None
+    if snapshot is not None:
+        until = month_end(snapshot.snapshot_month)
+    else:
+        until = ended_on(record) or as_of
+    estimate, _ = missed_payments(
+        record.in_arrears_since, until, overdue=None if resolved else arrears_amount,
+        repayment=repayment_amount, frequency=record.repayment_frequency,
+    )
 
     attachments = record.attachments or []
     # Records written before the lenders table only have the parent columns;
@@ -175,11 +188,15 @@ def _serialize(
         "repayment_amount": repayment_amount,
         "repayment_frequency": record.repayment_frequency,
         "arrears_amount": arrears_amount,
+        "payments_missed": typed,
+        "payments_missed_estimate": estimate,
+        "schedule_line_id": record.schedule_line_id,
         "in_arrears_since": record.in_arrears_since,
         "days_in_arrears": days,
         "bucket": bucket,
         "resolved": resolved,
         "resolved_at": record.resolved_at,
+        "rectified_on": record.rectified_on if resolved else None,
         "proof_of_payment_received": proof,
         "proof_received_at": record.proof_received_at,
         "delinquent": delinquent,
@@ -250,6 +267,21 @@ def _validate_links(
         missing = [i for i in ids if i not in known]
         if missing:
             raise HTTPException(status_code=404, detail="Lender not found")
+
+
+def _schedule_line(db: Session, tenant_id: str, line_id: Optional[str]) -> Optional[LendingHistoryEntry]:
+    if not line_id:
+        return None
+    line = db.query(LendingHistoryEntry).filter(
+        LendingHistoryEntry.id == line_id, LendingHistoryEntry.tenant_id == tenant_id,
+    ).first()
+    if not line:
+        raise HTTPException(status_code=404, detail="That loan is no longer on the commitment schedule")
+    return line
+
+
+def _line_label(line: LendingHistoryEntry) -> str:
+    return f"{line.lender_name} loan" + (f" ({line.identifier})" if line.identifier else "")
 
 
 def _set_lenders(record: ArrearsRecord, lenders: list[dict]) -> None:
@@ -328,15 +360,19 @@ def _base_query(
     # ones *entered* arrears during it: a contract already three months overdue
     # on date_from is exactly what "in arrears from" is asking about. So the two
     # bounds are an overlap test against the record's arrears period
-    # [in_arrears_since, resolved_at or still open) rather than a range on the
+    # [in_arrears_since, the day it was rectified or still open) rather than a range on the
     # start date alone.
     if date_from:
         # Still in arrears on date_from — i.e. not resolved before it. A resolved
         # row with no resolved_at (resolved before the stamp was recorded) is
         # kept: we can't prove it had already ended.
+        start = _parse_date(date_from, "date_from")
         query = query.filter(or_(
-            ArrearsRecord.resolved_at.is_(None),
-            ArrearsRecord.resolved_at >= datetime.combine(_parse_date(date_from, "date_from"), time.min),
+            ArrearsRecord.rectified_on >= start,
+            and_(ArrearsRecord.rectified_on.is_(None), or_(
+                ArrearsRecord.resolved_at.is_(None),
+                ArrearsRecord.resolved_at >= datetime.combine(start, time.min),
+            )),
         ))
     if date_to:
         # Already in arrears by date_to.
@@ -735,6 +771,7 @@ def create_arrears_record(
         db, tenant_id, data.contact_id, data.organization_id, data.application_id,
         [entry.lender_id for entry in data.lenders],
     )
+    _schedule_line(db, tenant_id, data.schedule_line_id)
 
     record = ArrearsRecord(
         tenant_id=tenant_id,
@@ -767,6 +804,29 @@ _TRACKED_FLAGS = {
 }
 
 
+def _check_rectified(record: ArrearsRecord, updates: dict) -> None:
+    """The desk picks the day arrears were rectified — it is never assumed to be
+    today. Reopening clears it."""
+    resolved = updates.get("resolved")
+    resolved = record.resolved if resolved is None else resolved
+    if not resolved:
+        if updates.get("rectified_on"):
+            raise HTTPException(status_code=400, detail="Mark the arrears resolved to set the date they were rectified")
+        updates["rectified_on"] = None
+        return
+    if not record.resolved and not updates.get("rectified_on"):
+        raise HTTPException(status_code=400, detail="Choose the date the arrears were rectified")
+    if "rectified_on" in updates and updates["rectified_on"] is None:
+        del updates["rectified_on"]  # a resolved record keeps the date it has
+    day = updates.get("rectified_on", record.rectified_on)
+    if not day:
+        return
+    if day > datetime.now(timezone.utc).date() + timedelta(days=1):  # a day's grace for time zones
+        raise HTTPException(status_code=400, detail="The rectified date can't be in the future")
+    if day < (updates.get("in_arrears_since") or record.in_arrears_since):
+        raise HTTPException(status_code=400, detail="The rectified date can't be before the arrears began")
+
+
 _IDENTIFIER_FIELDS = {"identifier_type", "vin", "serial_number", "identifier_notes"}
 
 
@@ -795,6 +855,8 @@ def update_arrears_record(
     if not next_contact and not next_org:
         raise HTTPException(status_code=400, detail="A record must stay linked to a client or an entity")
 
+    _check_rectified(record, updates)
+
     now = datetime.now(timezone.utc)
     for field, (on_type, off_type, on_text, off_text) in _TRACKED_FLAGS.items():
         if field not in updates or updates[field] == getattr(record, field):
@@ -803,6 +865,8 @@ def update_arrears_record(
         detail = on_text if turning_on else off_text
         if field == "delinquent" and turning_on and updates.get("delinquent_reason"):
             detail = f"{on_text} — {updates['delinquent_reason']}"
+        if field == "resolved" and turning_on:
+            detail = f"{on_text} — rectified {updates['rectified_on']:%d %b %Y}"
         _log_event(db, record, current_user, on_type if turning_on else off_type, detail)
         # Stamp the matching audit columns; clear them when the flag is turned off.
         stamps = {
@@ -818,9 +882,11 @@ def update_arrears_record(
     changed_details = [
         f for f in ("contract_number", "identifier_type", "vin", "serial_number", "identifier_notes",
                     "asset_details", "file_type",
-                    "repayment_amount", "repayment_frequency", "arrears_amount", "in_arrears_since")
+                    "repayment_amount", "repayment_frequency", "arrears_amount", "payments_missed", "in_arrears_since")
         if f in updates and updates[f] != getattr(record, f)
     ]
+    if record.resolved and "resolved" not in updates and updates.get("rectified_on") not in (None, record.rectified_on):
+        _log_event(db, record, current_user, "updated", f"Rectified date set to {updates['rectified_on']:%d %b %Y}")
 
     # Lenders get their own event naming the full new set, so co-financing
     # changes read as "Lenders: A, B" rather than a bare "lender name" diff.
@@ -829,6 +895,12 @@ def update_arrears_record(
         _set_lenders(record, lenders_payload)
         if [n.lower() for n in _lender_names(record)] != names_before:
             _log_event(db, record, current_user, "lenders_updated", f"Lenders: {' & '.join(_lender_names(record))}")
+
+    if "schedule_line_id" in updates and updates["schedule_line_id"] != record.schedule_line_id:
+        line = _schedule_line(db, tenant_id, updates["schedule_line_id"])
+        _log_event(db, record, current_user, "loan_tied",
+                   f"Tied to the {_line_label(line)} on the commitment schedule" if line
+                   else "No longer tied to a chosen loan — matched automatically")
 
     for field, value in updates.items():
         setattr(record, field, value)

@@ -30,6 +30,7 @@ from app.models.ledger import (
     LedgerPayment,
     LedgerReceipt,
 )
+from app.models.lending_history_entry import LendingHistoryEntry
 from app.models.user import User, UserRole
 from app.schemas.ledger import (
     LedgerBulkPaid,
@@ -45,6 +46,7 @@ from app.schemas.ledger import (
     LedgerSettingsUpdate,
     LedgerSharesUpdate,
 )
+from app.services import commitment_schedule as schedules
 from app.services import ledger as svc
 from app.services.auth import decode_token
 from app.services.query_utils import active_user_clauses
@@ -261,6 +263,32 @@ def get_access(access: Optional[svc.LedgerAccess] = Depends(_maybe_access)):
         "scope_labels": svc.GRANT_SCOPES,
         "categories": svc.CATEGORY_KINDS,
         "category_filters": {k: label for k, (label, _) in svc.CATEGORY_FILTERS.items()},
+    }
+
+
+# ── Commission beside a commitment schedule ──────────────────────────────
+
+
+@router.get("/commitment-schedule/{holder_type}/{holder_id}")
+def schedule_commissions(
+    holder_type: str,
+    holder_id: str,
+    access: Optional[svc.LedgerAccess] = Depends(_maybe_access),
+    db: Session = Depends(get_db),
+):
+    """Referrer commission for the loans on one client's schedule. Kept out of
+    the schedule's own response, which every broker reads and downloads print.
+    Like /access it never 404s for want of ledger access: the schedule asks."""
+    if access is None or not access.can("referrers"):
+        return {"access": False, "is_owner": False, "lines": {}}
+    holder = schedules.get_holder(db, holder_type, holder_id, access.tenant_id)
+    lines = db.query(LendingHistoryEntry).filter(
+        LendingHistoryEntry.tenant_id == access.tenant_id, schedules._holder_filter(holder),
+    ).all()
+    return {
+        "access": True,
+        "is_owner": access.is_owner,
+        "lines": svc.schedule_commissions(db, access, lines, schedules.holder_name(holder)),
     }
 
 

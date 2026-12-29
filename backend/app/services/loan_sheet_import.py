@@ -667,19 +667,13 @@ def match_lender(loan: dict, book: list[str]) -> None:
                                "field": "lender_name", "value": by_key[close[0]]})
 
 
-def _contract_keys(value: Optional[str]) -> set[str]:
-    """The parts of "A2024… / 103731073" that name a contract on their own."""
-    parts = re.split(r"\s*/+\s*", (value or "").upper())
-    return {k for k in (re.sub(r"[^A-Z0-9]", "", p) for p in parts) if len(k) >= 6 and re.search(r"\d", k)}
-
-
 def _in_portal(loan: dict, entries: list[LendingHistoryEntry], holder_id: str) -> list[tuple[LendingHistoryEntry, str]]:
-    contracts, vins = _contract_keys(loan["identifier"]), registry.vins_of(loan["vin"])
+    contracts, vins = registry.contract_keys(loan["identifier"]), registry.vins_of(loan["vin"])
     assets, charges = registry.asset_ids_of(loan["vin"], loan["serial_numbers"]), registry.ppsr_of(loan["ppsr_charge_number"])
     out = []
     for e in entries:
         here = holder_id in (e.contact_id, e.organization_id)
-        if contracts & _contract_keys(e.identifier) and (
+        if contracts & registry.contract_keys(e.identifier) and (
             # Facilities under one contract number are told apart by amount.
             loan["amount"] is None or abs((e.amount or 0) - loan["amount"]) < 1 or vins & registry.vins_of(e.vin)
         ):

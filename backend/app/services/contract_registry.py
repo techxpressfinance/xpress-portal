@@ -14,6 +14,7 @@ normalising (spaces dropped, uppercased), one VIN or serial per line.
 """
 from __future__ import annotations
 
+import re
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Iterable, Optional
 
@@ -35,6 +36,12 @@ def clean(value: Optional[str]) -> str:
 
 def vins_of(value: Optional[str]) -> set[str]:
     return {v for v in (clean(line) for line in (value or "").splitlines()) if v}
+
+
+def contract_keys(value: Optional[str]) -> set[str]:
+    """The parts of "A2024… / 103731073" that name a contract on their own."""
+    parts = re.split(r"\s*/+\s*", (value or "").upper())
+    return {k for k in (re.sub(r"[^A-Z0-9]", "", p) for p in parts) if len(k) >= 6 and re.search(r"\d", k)}
 
 
 def ppsr_of(value: Optional[str]) -> set[str]:

@@ -4,7 +4,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import List, Optional
 
-from pydantic import BaseModel, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.schemas.pagination import PaginatedResponse
 from app.services.arrears import ARREARS_FILE_TYPES, REPAYMENT_FREQUENCIES
@@ -156,8 +156,12 @@ class ArrearsRecordBase(BaseModel):
     repayment_amount: Optional[Decimal] = None
     repayment_frequency: Optional[str] = None
     arrears_amount: Optional[Decimal] = None
+    # As the lender reports it; left out, it is estimated.
+    payments_missed: Optional[int] = Field(None, ge=0, le=999)
     in_arrears_since: date
     notes: Optional[str] = None
+    # The loan on the commitment schedule, when chosen rather than matched.
+    schedule_line_id: Optional[str] = None
 
     @field_validator("file_type")
     @classmethod
@@ -233,9 +237,14 @@ class ArrearsRecordUpdate(BaseModel):
     repayment_amount: Optional[Decimal] = None
     repayment_frequency: Optional[str] = None
     arrears_amount: Optional[Decimal] = None
+    # Explicit null goes back to the estimate / to matching.
+    payments_missed: Optional[int] = Field(None, ge=0, le=999)
+    schedule_line_id: Optional[str] = None
     in_arrears_since: Optional[date] = None
     notes: Optional[str] = None
     resolved: Optional[bool] = None
+    # The day the client caught up. Required to mark a record resolved.
+    rectified_on: Optional[date] = None
     proof_of_payment_received: Optional[bool] = None
     delinquent: Optional[bool] = None
     delinquent_reason: Optional[str] = None
@@ -310,11 +319,16 @@ class ArrearsRecordOut(BaseModel):
     repayment_frequency: Optional[str] = None
     arrears_amount: Optional[Decimal] = None
     in_arrears_since: date
+    schedule_line_id: Optional[str] = None
+    # What was typed, if anything; the estimate stands in for it when not.
+    payments_missed: Optional[int] = None
+    payments_missed_estimate: Optional[int] = None
     # Derived on read — never stored on the live row (see services/arrears.py).
     days_in_arrears: int
     bucket: str
     resolved: bool
     resolved_at: Optional[datetime] = None
+    rectified_on: Optional[date] = None
     proof_of_payment_received: bool
     proof_received_at: Optional[datetime] = None
     delinquent: bool
