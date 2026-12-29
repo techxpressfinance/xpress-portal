@@ -880,14 +880,21 @@ export interface SearchResultOrganization {
   name: string;
   abn: string | null;
   industry: string | null;
+  entity_type: EntityType | null;
   created_at: string | null;
 }
+
+/** '' shows every type; 'none' the entities whose type was never set. */
+export type EntityTypeFilterValue = '' | 'sole_trader' | 'company' | 'trust' | 'partnership' | 'none';
+export type EntityTypeCounts = Partial<Record<Exclude<EntityTypeFilterValue, ''> | 'all', number>>;
 
 export interface GlobalSearchResponse {
   applications: SearchResultApplication[];
   users: SearchResultUser[];
   contacts: SearchResultContact[];
   organizations: SearchResultOrganization[];
+  /** Every matching entity by type, whichever type is being shown. */
+  entity_type_counts: EntityTypeCounts;
   documents: SearchResultDocument[];
   query: string;
 }
