@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextvars
 import html
 import logging
 import threading
@@ -205,10 +206,16 @@ def _send_email(to_email: str, subject: str, body: str, html_body: Optional[str]
         logger.warning("Failed to send email to %s: %s", to_email, e)
 
 
+def _start_thread(target, *args, **kwargs) -> None:
+    """Run in a daemon thread that keeps the request's log context, so a failed
+    send can be traced to the request that caused it."""
+    context = contextvars.copy_context()
+    threading.Thread(target=context.run, args=(target, *args), kwargs=kwargs, daemon=True).start()
+
+
 def _send_async(*args, **kwargs) -> None:
     """Fire-and-forget email send in a daemon thread."""
-    thread = threading.Thread(target=_send_email, args=args, kwargs=kwargs, daemon=True)
-    thread.start()
+    _start_thread(_send_email, *args, **kwargs)
 
 
 def send_status_notification(to_email: str, client_name: str, loan_type: str, new_status: str) -> None:
@@ -1347,10 +1354,5 @@ def send_tax_invoice_document(
         + (f"\n\nDealer: {dealer_name}" if dealer_name else "")
         + "\n\nThe PDF is the document as issued in the portal."
     )
-    thread = threading.Thread(
-        target=_send_with_attachment,
-        args=(to_emails, subject, body, filename, pdf, "pdf"),
-        daemon=True,
-    )
-    thread.start()
+    _start_thread(_send_with_attachment, to_emails, subject, body, filename, pdf, "pdf")
     return True

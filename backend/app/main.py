@@ -3,6 +3,12 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 
+# Before the other app imports, so what they log while loading is formatted and
+# redacted too.
+from app.logging_setup import configure_logging
+
+configure_logging()
+
 from fastapi import FastAPI, Request
 from fastapi.encoders import ENCODERS_BY_TYPE
 from fastapi.middleware.cors import CORSMiddleware
@@ -25,12 +31,6 @@ from app import models as _models  # noqa: F401 — registers every model on Bas
 from app.services import client_identity as _client_identity  # noqa: F401
 from app.routers import activity_logs, application_calculators, application_notes, applications, arrears, auth, broker_analytics, broker_groups, clawbacks, client_alerts, client_messages, commitment_schedules, contact_profile, contacts, dashboard, decline_reasons, documents, entity_notes, external_referrers, invitations, kanban, leads, ledger, lenders, lender_submissions, messages, notes_history, org_charts, organizations, public_apply, public_track, quote_sheets, referrals, referrer, search, service_requests, settled_deals_analytics, settlement_checklists, standalone_quote_sheets, super_admin, tasks, tax_invoices, tenants, tracking_links, users, vin_checks
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s %(levelname)-8s %(name)s: %(message)s",
-    datefmt="%Y-%m-%dT%H:%M:%S",
-)
 _logger = logging.getLogger(__name__)
 
 # Error tracking — a no-op unless SENTRY_DSN is set. First, so it also reports
@@ -59,7 +59,13 @@ async def _global_exception_handler(request: Request, exc: Exception):
     if ENVIRONMENT == "development":
         raise exc  # Show full traceback in development
     _logger.exception("Unhandled exception on %s %s", request.method, request.url.path)
-    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
+    # This response bypasses the middleware that normally adds the id.
+    request_id = getattr(request.state, "request_id", None)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Internal server error"},
+        headers={"X-Request-ID": request_id} if request_id else None,
+    )
 
 
 # Middleware (order matters - last added runs first)
