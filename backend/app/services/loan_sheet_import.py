@@ -584,11 +584,24 @@ def _shared_within(loans: list[dict]) -> None:
                 if not shared_cell and o["row"] < loan["row"] and loan["repayment_amount"] \
                         and loan["repayment_amount"] == o["repayment_amount"] and not (loan["identifier"] and o["identifier"]):
                     _listed_again(loan, o)
+    # The same row twice. Two assets bought alike on one day differ by VIN, or by
+    # what they are where there is no contract number either.
+    firsts: dict[tuple, dict] = {}
+    for loan in loans:
+        if not loan["include"] or not loan["amount"]:
+            continue
+        contract = registry.clean(loan["identifier"])
+        same = (_key(loan["lender_name"]), contract, loan["amount"], loan["start_date"], loan["repayment_amount"],
+                frozenset(registry.asset_ids_of(loan["vin"], loan["serial_numbers"])),
+                None if contract else _key(loan["asset_description"] or ""))
+        first = firsts.setdefault(same, loan)
+        if first is not loan:
+            _listed_again(loan, first)
     # An overdraft or business loan has no lender or VIN to go by.
     bare = [x for x in loans if not x["lender_name"] and x["amount"]]
     for i, loan in enumerate(bare):
         first = next((o for o in bare[:i] if o["amount"] == loan["amount"]), None)
-        if first:
+        if first and loan["include"]:
             _listed_again(loan, first)
 
 

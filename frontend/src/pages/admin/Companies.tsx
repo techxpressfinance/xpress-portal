@@ -270,7 +270,7 @@ export default function Companies() {
   const [typeCounts, setTypeCounts] = useState<EntityTypeCounts>({});
   const perPage = 20;
 
-  // What the list shows: the submitted search, the type filter and the page.
+  // What the list shows: the search, the type filter and the page.
   // Changing any of them (or bumping reloadKey) fetches again.
   const [query, setQuery] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
@@ -291,6 +291,15 @@ export default function Companies() {
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [page, query, typeFilter, reloadKey, toast]);
+
+  // Search as they type, once they pause. The rows on screen stay until the new
+  // ones arrive, so the list doesn't flash on every letter.
+  useEffect(() => {
+    const next = search.trim();
+    if (next === query) return;
+    const timer = setTimeout(() => { setPage(1); setQuery(next); }, 250);
+    return () => clearTimeout(timer);
+  }, [search, query]);
 
   const refetch = (changes: { page?: number; query?: string; type?: EntityTypeFilterValue } = {}) => {
     setLoading(true);
