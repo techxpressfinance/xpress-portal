@@ -2727,7 +2727,18 @@ export interface LoanSheetLoan {
   /** What to check; `value` is a suggested replacement for `field`. */
   issues: { text: string; field: string | null; value: string | null }[];
   /** Loans already in the portal that look like this one. */
-  existing: { holder_name: string; lender_name: string; contract_number: string | null; amount: number; why: string; closed: boolean }[];
+  existing: PortalLoanMatch[];
+}
+
+/** A loan already in the portal that looks like one being imported. */
+export interface PortalLoanMatch {
+  id: string;
+  holder_name: string;
+  lender_name: string;
+  contract_number: string | null;
+  amount: number;
+  why: string;
+  closed: boolean;
 }
 
 export interface LoanSheetPreview {

@@ -584,3 +584,6 @@ export const LENDER_MAILBOXES = [
 ] as const;
 
 export type LenderMailboxKey = (typeof LENDER_MAILBOXES)[number]['key'];
+
+/** The brokerage, wherever a loan is marked as arranged by us or by someone else. */
+export const BROKERAGE_NAME = 'Xpress Finance';

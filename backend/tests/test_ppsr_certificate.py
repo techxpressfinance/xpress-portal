@@ -272,6 +272,22 @@ def test_a_registration_with_no_loan_needs_an_amount(desk):
         assert (saved.start_date, saved.end_date) == (date(2024, 3, 15), None)
 
 
+def test_a_registration_saved_twice_adds_one_loan(desk):
+    with TestClient(app) as tc:
+        [line] = _preview(tc, desk, _registration()).json()["registrations"]
+        assert _save(tc, desk, [line], amount=75000).json()["added"] == 1
+        # The same preview sent again, even once that loan is closed.
+        saved = desk["db"].query(LendingHistoryEntry).filter_by(tenant_id=desk["other"].tenant_id, ppsr_charge_number=CHARGE).one()
+        saved.closure_status = "paid_off"
+        desk["db"].commit()
+        refused = _save(tc, desk, [line], amount=75000)
+        assert refused.status_code == 409 and refused.json()["detail"]["problems"][0]["existing"][0]["id"] == saved.id
+        # Read afresh, it goes on the loan it made.
+        [line] = _preview(tc, desk, _registration()).json()["registrations"]
+        assert line["line_id"] == saved.id
+        assert _save(tc, desk, [line]).json()["added"] == 0
+
+
 def test_doubtful_matches_start_unticked(desk):
     bare = desk["loan"](start_date=date(2024, 3, 12))
     with TestClient(app) as tc:

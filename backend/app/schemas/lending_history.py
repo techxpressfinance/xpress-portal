@@ -178,6 +178,9 @@ class LoanSheetLine(CommitmentLineCreate):
 
     # Names the loan in the preview, so a problem can be shown against it.
     key: str = Field(min_length=1, max_length=40)
+    # Loans already in the portal that look like this one, which the desk has seen
+    # and says are different loans. Any other match refuses the save.
+    known_matches: list[str] = Field(default_factory=list, max_length=500)
 
 
 class LoanSheetImport(BaseModel):
@@ -191,6 +194,9 @@ class PpsrRegistrationLine(CommitmentLineUpdate):
     key: str = Field(min_length=1, max_length=40)
     # The loan it goes on; without one it becomes a new line.
     line_id: Optional[str] = Field(default=None, max_length=36)
+    # Loans already in the portal that look like this one, which the desk has seen
+    # and says are different loans. Any other match refuses the save.
+    known_matches: list[str] = Field(default_factory=list, max_length=500)
 
 
 class PpsrImport(BaseModel):

@@ -18,6 +18,7 @@ import PpsrImportModal from './PpsrImportModal';
 import IdentifierFields from './IdentifierFields';
 import AssetReleaseDialog, { assetsOf } from './AssetReleaseDialog';
 import { sameGuarantors } from '../lib/guarantors';
+import { BROKERAGE_NAME } from '../lib/constants';
 import type {
   AssetRelease,
   CommitmentColumn,
@@ -493,7 +494,7 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
                                   value={row.ours ? 'ours' : 'other'}
                                   onChange={(e) => void changeArranger(row, e.target.value === 'ours')}
                                 >
-                                  <option value="ours">Ours</option>
+                                  <option value="ours">{BROKERAGE_NAME}</option>
                                   <option value="other">Other broker / direct</option>
                                 </select>
                               )}
@@ -605,7 +606,6 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
           holderId={holderId}
           row={editing.row}
           startsOurs={editing.section === 'ours'}
-          arranger={data?.arranger ?? 'Us'}
           statuses={data?.closure_statuses}
           onClose={() => setEditing(null)}
           onSaved={(next) => { setData(next); setEditing(null); onChanged?.(); }}
@@ -857,7 +857,7 @@ function initialForm(row: CommitmentRow | null): FormState {
   };
 }
 
-function CommitmentLineModal({ base, holderType, holderId, row, startsOurs, arranger, statuses, onClose, onSaved }: {
+function CommitmentLineModal({ base, holderType, holderId, row, startsOurs, statuses, onClose, onSaved }: {
   base: string;
   holderType: CommitmentHolderType;
   holderId: string;
@@ -865,7 +865,6 @@ function CommitmentLineModal({ base, holderType, holderId, row, startsOurs, arra
   /** A new loan added from our own section starts as ours. */
   startsOurs: boolean;
   /** Our own name, as the schedule prints it. */
-  arranger: string;
   statuses?: { value: ContractClosureStatus; label: string }[];
   onClose: () => void;
   onSaved: (schedule: CommitmentSchedule) => void;
@@ -972,7 +971,7 @@ function CommitmentLineModal({ base, holderType, holderId, row, startsOurs, arra
           <div className="mb-4">
             <span className={LABEL}>Who arranged this loan?</span>
             <div className="inline-flex rounded-lg border border-border p-0.5" role="radiogroup" aria-label="Who arranged this loan?">
-              {([[true, arranger], [false, 'Other broker / direct']] as const).map(([ours, label]) => (
+              {([[true, BROKERAGE_NAME], [false, 'Other broker / direct']] as const).map(([ours, label]) => (
                 <button
                   key={String(ours)}
                   type="button"

@@ -6,10 +6,11 @@ import { Button, DatePicker, Input } from './ui';
 import GuarantorsField from './clients/GuarantorsField';
 import { Dropdown, FieldGroup } from './importFields';
 import { formatDate, getErrorMessage, todayIso } from '../lib/utils';
+import { BROKERAGE_NAME } from '../lib/constants';
 import { ASSET_NOTES_PLACEHOLDER, ASSET_NOTES_REQUIRED, vinLinesError } from '../lib/vin';
 import IdentifierFields from './IdentifierFields';
 import type {
-  CommitmentHolderType, CommitmentSchedule, GuarantorRef, LoanSheetLoan, LoanSheetPreview,
+  CommitmentHolderType, CommitmentSchedule, GuarantorRef, LoanSheetLoan, LoanSheetPreview, PortalLoanMatch,
 } from '../types';
 
 type FieldType = 'text' | 'number' | 'date' | 'textarea';
@@ -50,6 +51,8 @@ interface Draft {
   endedOn: string;
   keepDuplicates: boolean;
   guarantors: GuarantorRef[];
+  /** Look-alikes in the portal: from the preview, plus any the save turned up. */
+  existing: PortalLoanMatch[];
 }
 
 const toDraft = (loan: LoanSheetLoan): Draft => ({
@@ -61,6 +64,7 @@ const toDraft = (loan: LoanSheetLoan): Draft => ({
   endedOn: '',
   keepDuplicates: false,
   guarantors: loan.guarantors,
+  existing: loan.existing,
 });
 
 const money = (n: number) => n.toLocaleString('en-AU', { style: 'currency', currency: 'AUD' });
@@ -212,6 +216,8 @@ export default function LoanSheetImportModal({ base, holderType, holderId, holde
         ...(d.status !== 'running' && d.endedOn ? { ended_on: d.endedOn } : {}),
         ...(d.guarantors.length ? { guarantor_contact_ids: d.guarantors.map((g) => g.id) } : {}),
         keep_duplicates: d.keepDuplicates,
+        // Ticked with these listed under it: the desk says it is another loan.
+        known_matches: d.existing.map((e) => e.id),
       };
     });
     setSaving(true);
@@ -222,9 +228,17 @@ export default function LoanSheetImportModal({ base, holderType, holderId, holde
       onImported(data.schedule, data.imported);
     } catch (err) {
       const detail = (err as { response?: { data?: { detail?: {
-        code?: string; message?: string; problems?: { key: string; message: string; duplicate?: boolean }[];
+        code?: string; message?: string; problems?: { key: string; message: string; duplicate?: boolean; existing?: PortalLoanMatch[] }[];
       } } } }).response?.data?.detail;
-      if (detail?.code === 'import_problems' && detail.problems?.length) {
+      const held = new Map(detail?.problems?.flatMap((p) => (p.existing ? [[p.key, p.existing] as const] : [])));
+      if (held.size) {
+        // Imported since the preview was read: back to how the preview shows one.
+        setDrafts((all) => all.map((d) => {
+          const found = held.get(d.source.key);
+          return found ? { ...d, include: false, existing: [...d.existing, ...found] } : d;
+        }));
+        toast(`${detail?.message} ${held.size === 1 ? 'It has' : 'They have'} been unticked.`, 'error');
+      } else if (detail?.code === 'import_problems' && detail.problems?.length) {
         setRefused(Object.fromEntries(detail.problems.map((p) => [p.key, { message: p.message, duplicate: !!p.duplicate }])));
         setOpen((o) => new Set([...o, ...detail.problems!.map((p) => p.key)]));
         toast(detail.message ?? 'Nothing was saved', 'error');
@@ -317,16 +331,16 @@ export default function LoanSheetImportModal({ base, holderType, holderId, holde
                     aria-label="Who arranged it"
                     value={d.ours ? 'ours' : 'other'}
                     onChange={(e) => patch(id, (x) => ({ ...x, ours: e.target.value === 'ours' }))}
-                    title={`Read as ${source.arranged_by_us ? 'ours' : 'another broker’s'}: ${source.arranged_reason}`}
+                    title={`Read as ${source.arranged_by_us ? BROKERAGE_NAME : 'another broker’s'}: ${source.arranged_reason}`}
                   >
-                    <option value="ours">Ours</option>
+                    <option value="ours">{BROKERAGE_NAME}</option>
                     <option value="other">Other / direct</option>
                   </Dropdown>
                 </div>
                 <Button type="button" variant="secondary" size="sm" className="!h-8 w-[60px] justify-center" onClick={() => toggleOpen(id)}>{isOpen ? 'Close' : 'Edit'}</Button>
               </div>
             </div>
-            {(stops.length > 0 || canKeep || issues.length > 0 || source.existing.length > 0) && (
+            {(stops.length > 0 || canKeep || issues.length > 0 || d.existing.length > 0) && (
               <ul className="mt-2 space-y-1.5 text-[12.5px] leading-5">
                 {stops.map((s) => <li key={s.text} role="alert" className="font-medium text-[var(--led-danger)]">{s.text}</li>)}
                 {canKeep && (
@@ -352,8 +366,8 @@ export default function LoanSheetImportModal({ base, holderType, holderId, holde
                     )}
                   </li>
                 ))}
-                {source.existing.map((e, i) => (
-                  <li key={i} className="text-muted-foreground">
+                {d.existing.map((e) => (
+                  <li key={e.id} className="text-muted-foreground">
                     Matches {e.holder_name} · {e.lender_name}{e.contract_number ? ` · ${e.contract_number}` : ''} · {money(e.amount)}{e.closed ? ' (closed)' : ''} — {e.why}
                   </li>
                 ))}
@@ -489,7 +503,7 @@ export default function LoanSheetImportModal({ base, holderType, holderId, holde
           {preview && (
             <p className="mr-auto text-[13px]">
               <strong className="tabular-nums">{ticked.length}</strong> loan{ticked.length === 1 ? '' : 's'} · <strong className="tabular-nums">{money(total)}</strong>
-              <span className="text-muted-foreground"> · {ticked.filter((d) => d.ours).length} ours, {ticked.filter((d) => !d.ours).length} other</span>
+              <span className="text-muted-foreground"> · {ticked.filter((d) => d.ours).length} {BROKERAGE_NAME}, {ticked.filter((d) => !d.ours).length} other</span>
               {blocked > 0 && <span className="font-medium text-[var(--led-danger)]"> · {blocked} to fix</span>}
             </p>
           )}

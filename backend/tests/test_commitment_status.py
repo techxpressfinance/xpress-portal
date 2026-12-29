@@ -376,7 +376,8 @@ def test_importers_know_a_struck_off_vin():
     db = SessionLocal()
     try:
         entry = db.get(LendingHistoryEntry, line["id"])
-        sheet = {"identifier": None, "vin": TRUCK, "amount": 1, "start_date": None, "repayment_amount": None}
+        sheet = {"identifier": None, "vin": TRUCK, "serial_numbers": None, "ppsr_charge_number": None,
+                 "amount": 1, "start_date": None, "repayment_amount": None}
         assert _in_portal(sheet, [entry], contact_id) == [(entry, SOLD_OFF)]
         assert _loan_for({}, set(), {TRUCK}, [entry]) == (entry, SOLD_OFF)
         entry.vin = None
