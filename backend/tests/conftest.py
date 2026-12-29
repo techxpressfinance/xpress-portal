@@ -17,3 +17,12 @@ os.environ.setdefault("DATABASE_URL", f"sqlite:///{_TEST_DB.name}")
 from app.migrate import migrate  # noqa: E402
 
 migrate()
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _fresh_import_limit():
+    """Every test client is one address, so the import tests would share a minute's uploads."""
+    from app.routers.commitment_schedules import import_preview_limiter
+    import_preview_limiter._requests.clear()

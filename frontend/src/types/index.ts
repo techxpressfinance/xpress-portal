@@ -2785,6 +2785,26 @@ export interface LoanSheetLoan {
   issues: { text: string; field: string | null; value: string | null }[];
   /** Loans already in the portal that look like this one. */
   existing: PortalLoanMatch[];
+  /** What the sheet now says differently about the loan it matches. */
+  update: LoanSheetUpdate | null;
+  /** Why no changes are offered for a loan that matches, when that needs saying. */
+  update_note: string | null;
+}
+
+export interface LoanSheetUpdate {
+  line_id: string;
+  changes: LoanSheetChange[];
+  note: string | null;
+}
+
+export interface LoanSheetChange {
+  field: string;
+  label: string;
+  kind: 'text' | 'multiline' | 'money' | 'percent' | 'term' | 'date';
+  from: string | number | null;
+  to: string | number;
+  /** Edited in the portal as well since the sheet was last read. */
+  edited_here: boolean;
 }
 
 /** A loan already in the portal that looks like one being imported. */
