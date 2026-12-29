@@ -769,10 +769,11 @@ export default function CommitmentScheduleSection({ holderType, holderId, refres
           holderId={holderId}
           holderName={data.holder.name}
           onClose={() => setImporting(false)}
-          onImported={(next, count) => {
+          onImported={(next, added, updated) => {
             setData(next);
             setImporting(false);
-            toast(`${count} loan${count === 1 ? '' : 's'} imported`, 'success');
+            const parts = [added && `${added} loan${added === 1 ? '' : 's'} imported`, updated && `${updated} loan${updated === 1 ? '' : 's'} updated`].filter(Boolean);
+            toast(parts.join(', '), 'success');
             onChanged?.();
           }}
         />

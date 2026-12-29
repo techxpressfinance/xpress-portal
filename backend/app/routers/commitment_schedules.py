@@ -6,6 +6,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.encoders import jsonable_encoder
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -21,13 +22,14 @@ from app.schemas.lending_history import (
     ContractClosure,
     LoanSheetImport,
     LoanSheetLine,
+    LoanSheetUpdate,
     PpsrImport,
     PreviousContractClosure,
 )
 from app.services import asset_release
 from app.services import commitment_schedule as schedules
 from app.services import contract_registry as registry
-from app.services import loan_sheet_import, ppsr_certificate
+from app.services import loan_sheet_import, loan_sheet_update, ppsr_certificate
 from app.services.lending_guarantors import set_guarantors
 from app.services.activity_log import log_activity
 from app.services.tenant_scope import get_tenant_id
@@ -203,7 +205,7 @@ def add_other_commitment(
     return schedules.build(db, holder, tenant_id)
 
 
-_NOT_FIELDS = {"close_previous", "keep_duplicates", "contract_status", "ended_on", "guarantor_contact_ids", "key", "known_matches"}
+_NOT_FIELDS = {"close_previous", "keep_duplicates", "contract_status", "ended_on", "guarantor_contact_ids", "key", "known_matches", "sheet"}
 
 
 def _new_line(db: Session, holder, data: CommitmentLineCreate, user_id: str, tenant_id: str) -> LendingHistoryEntry:
@@ -281,6 +283,24 @@ def preview_loan_sheet(
     }
 
 
+def _apply_sheet_changes(entry: LendingHistoryEntry, change: LoanSheetUpdate) -> None:
+    """Put the ticked changes on the loan, checked as an edit in the form is."""
+    values = loan_sheet_update.prepare(entry, [(c.field, c.was, c.to) for c in change.changes])
+    try:
+        checked = CommitmentLineUpdate(**values).model_dump(exclude_unset=True)
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        field = str(first["loc"][0]) if first["loc"] else ""
+        label = loan_sheet_update.FIELDS.get(field, (field, ""))[0]
+        raise ValueError(f"{label}: {first['msg'].removeprefix('Value error, ')}") from exc
+    before = registry.identifiers(entry)[0]
+    _apply(entry, checked)
+    back = (registry.identifiers(entry)[0] - before) & registry.struck_off(entry)
+    if back:
+        raise ValueError(f"{', '.join(sorted(back))} was struck off this loan — use Undo beside it to put it back")
+    loan_sheet_update.remember(entry, {c.field: c.to for c in change.changes})
+
+
 @router.post("/{holder_type}/{holder_id}/import", status_code=status.HTTP_201_CREATED)
 def import_loan_sheet(
     holder_type: str,
@@ -290,21 +310,36 @@ def import_loan_sheet(
     current_user: User = Depends(require_role("admin", "broker")),
     tenant_id: str = Depends(get_tenant_id),
 ):
-    """Add the loans the desk ticked, all of them or none. Problems come back
-    together, each against its loan's key."""
+    """Add the loans the desk ticked and make the changes it ticked to loans
+    already here, all of it or none. Problems come back together, each against
+    its loan's key."""
     holder = schedules.get_holder(db, holder_type, holder_id, tenant_id)
     _refuse_already_held(db, holder, data.loans, tenant_id)
     problems: list[dict] = []
     added: list[tuple[str, bool, LendingHistoryEntry]] = []
     for line in data.loans:
         try:
-            added.append((line.key, line.keep_duplicates, _new_line(db, holder, line, current_user.id, tenant_id)))
+            entry = _new_line(db, holder, line, current_user.id, tenant_id)
+            loan_sheet_update.remember(entry, line.sheet)
+            added.append((line.key, line.keep_duplicates, entry))
         except HTTPException as exc:
             problems.append({"key": line.key, "message": str(exc.detail)})
+    updated: list[tuple[str, bool, LendingHistoryEntry, tuple[set[str], set[str]]]] = []
+    for change in data.updates:
+        try:
+            entry = _get_line(db, holder, change.line_id, tenant_id)
+            before = registry.identifiers(entry)
+            _apply_sheet_changes(entry, change)
+            updated.append((change.key, change.keep_duplicates, entry, before))
+        except HTTPException as exc:
+            problems.append({"key": change.key, "message": str(exc.detail)})
+        except ValueError as exc:
+            problems.append({"key": change.key, "message": str(exc)})
+    db.flush()  # sessions don't autoflush: the duplicate check must see the changes
     if not problems:
         # One live contract per VIN / PPSR charge, against the portal and within
         # the sheet — unless the desk chose to keep both on either of the loans.
-        kept = {entry.id for _, keep, entry in added if keep}
+        kept = {entry.id for _, keep, entry in added if keep} | {entry.id for _, keep, entry, _ in updated if keep}
         shared = registry.duplicate_index(db, tenant_id)
         for key, _, entry in added:
             clashes = [(o, m) for o, m in shared.get(entry.id, []) if entry.id not in kept and o.id not in kept]
@@ -312,6 +347,16 @@ def import_loan_sheet(
                 problems.append({"key": key, "message": "; ".join(
                     f"{', '.join(m)} is also on {registry.holder_label(o)}'s running {o.lender_name} loan"
                     + (f" ({o.identifier})" if o.identifier else "") for o, m in clashes), "duplicate": True})
+        for key, _, entry, (old_ids, old_ppsr) in updated:
+            if entry.closure_status or entry.id in kept:
+                continue
+            ids, ppsr = registry.identifiers(entry)
+            clashes = [(o, m) for o, m in registry.find_conflicts(db, tenant_id, ids - old_ids, ppsr - old_ppsr, entry.id)
+                       if o.id not in kept]
+            if clashes:
+                problems.append({"key": key, "message": "; ".join(
+                    f"{', '.join(m)} is also on {registry.holder_label(o)}'s running {o.lender_name} loan" for o, m in clashes),
+                    "duplicate": True})
     if problems:
         db.rollback()
         raise HTTPException(status_code=409, detail={
@@ -319,11 +364,16 @@ def import_loan_sheet(
             "message": f"Nothing was saved — {len(problems)} loan{'s need' if len(problems) != 1 else ' needs'} attention.",
             "problems": problems,
         })
-    log_activity(db, current_user.id, "loans_imported", holder_type, holder.id,
-                 {"file": data.file_name, "count": len(added), "amount": round(sum(e.amount for _, _, e in added), 2)},
-                 tenant_id=tenant_id)
+    if added:
+        log_activity(db, current_user.id, "loans_imported", holder_type, holder.id,
+                     {"file": data.file_name, "count": len(added), "amount": round(sum(e.amount for _, _, e in added), 2)},
+                     tenant_id=tenant_id)
+    for change in data.updates:
+        log_activity(db, current_user.id, "loan_updated_from_sheet", "lending_history_entry", change.line_id,
+                     {"file": data.file_name, "changes": [{"field": c.field, "from": c.was, "to": c.to} for c in change.changes]},
+                     tenant_id=tenant_id)
     db.commit()
-    return {"imported": len(added), "schedule": schedules.build(db, holder, tenant_id)}
+    return {"imported": len(added), "updated": len(updated), "schedule": schedules.build(db, holder, tenant_id)}
 
 
 # ── Import from PPSR search certificates ─────────────────────────────

@@ -82,6 +82,10 @@ class LendingHistoryEntry(Base):
     gst_claimed: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     tax_invoice_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
 
+    # What the client's loan sheet said when it was last read onto this loan, as
+    # JSON by field (services/loan_sheet_update.py). Never shown or exported.
+    sheet_values: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
     # ── Contract closure ──────────────────────────────────────────────
     # A VIN, serial number or PPSR charge belongs to one live contract. When it turns up on a
     # new one, the desk marks the old one paid off / sold / refinanced (see

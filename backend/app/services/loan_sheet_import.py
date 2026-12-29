@@ -699,16 +699,18 @@ def _in_portal(loan: dict, entries: list[LendingHistoryEntry], holder_id: str) -
 def portal_matches(loan: dict, entries: list[LendingHistoryEntry], holder_id: str) -> list[dict]:
     """Loans already in the portal that look like this one, as the preview lists
     them. The save repeats the check: a preview can be out of date by then."""
-    return [{
-        "id": entry.id, "holder_name": registry.holder_label(entry), "lender_name": entry.lender_name,
-        "contract_number": entry.identifier, "amount": entry.amount, "why": why, "closed": bool(entry.closure_status),
-    } for entry, why in _in_portal(loan, entries, holder_id)]
+    from app.services.loan_sheet_update import describe_match
+
+    return [describe_match(entry, why) for entry, why in _in_portal(loan, entries, holder_id)]
 
 
 def annotate(db: Session, sheets: list[dict], holder, tenant_id: str) -> list[dict]:
     """Check the loans against the tenant's lender book, contacts and existing
     schedule lines. A loan already in the portal starts unticked, so importing
-    a file twice adds nothing."""
+    a file twice adds nothing; what its row now says differently is offered as
+    changes to it."""
+    from app.services import loan_sheet_update
+
     book = [n for (n,) in db.query(Lender.name).filter(Lender.tenant_id == tenant_id)]
     entries = db.query(LendingHistoryEntry).filter(LendingHistoryEntry.tenant_id == tenant_id).all()
     people: dict[str, list[Contact]] = {}
@@ -729,5 +731,7 @@ def annotate(db: Session, sheets: list[dict], holder, tenant_id: str) -> list[di
                 loan["notes"] = "Guaranteed by (from the sheet): " + ", ".join(unmatched) + "\n" + loan["notes"]
             loan.pop("_vin_cell")
             loan["existing"] = portal_matches(loan, entries, holder.id)
+        loan_sheet_update.offer(sheet["loans"], entries, holder.id, lambda x: _in_portal(x, entries, holder.id))
+        for loan in sheet["loans"]:
             loan["include"] = loan["include"] and not loan["existing"]
     return sheets

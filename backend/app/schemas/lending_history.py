@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional, Union
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.services.vin import clean_text, normalise_serial_lines, normalise_vin_lines
 
@@ -173,19 +173,57 @@ class CommitmentLineCreate(CommitmentLineUpdate):
     amount: float = Field(ge=0)
 
 
+SheetValue = Union[Annotated[float, Field(allow_inf_nan=False)], Annotated[str, Field(max_length=4000)], None]
+LoanSheetField = Literal[
+    "lender_name", "identifier", "amount", "start_date", "term_months", "end_date", "repayment_amount", "balloon",
+    "interest_rate", "brokerage_amount", "asset_description", "vin", "serial_numbers", "identifier_notes",
+    "ppsr_charge_number", "ppsr_change_number", "ppsr_organisation_identifier", "asset_price_ex_gst", "gst_claimed",
+    "tax_invoice_date",
+]
+
+
 class LoanSheetLine(CommitmentLineCreate):
     """One loan from an imported sheet, as the desk left it in the preview."""
 
     # Names the loan in the preview, so a problem can be shown against it.
     key: str = Field(min_length=1, max_length=40)
+    # What the sheet itself said, before the desk's corrections.
+    sheet: Optional[dict[LoanSheetField, SheetValue]] = None
     # Loans already in the portal that look like this one, which the desk has seen
     # and says are different loans. Any other match refuses the save.
     known_matches: list[str] = Field(default_factory=list, max_length=500)
 
 
+class LoanSheetChange(BaseModel):
+    """One figure the sheet has differently, as the preview showed it."""
+
+    model_config = {"populate_by_name": True}
+
+    field: LoanSheetField
+    was: SheetValue = Field(default=None, alias="from")
+    to: SheetValue
+
+
+class LoanSheetUpdate(BaseModel):
+    """The changes the desk ticked for a loan already in the portal."""
+
+    key: str = Field(min_length=1, max_length=40)
+    line_id: str = Field(min_length=1, max_length=36)
+    changes: list[LoanSheetChange] = Field(min_length=1, max_length=30)
+    # Leave another running loan with the same VIN or PPSR charge as it is.
+    keep_duplicates: bool = False
+
+
 class LoanSheetImport(BaseModel):
     file_name: Optional[str] = Field(default=None, max_length=300)
-    loans: list[LoanSheetLine] = Field(min_length=1, max_length=500)
+    loans: list[LoanSheetLine] = Field(default_factory=list, max_length=500)
+    updates: list[LoanSheetUpdate] = Field(default_factory=list, max_length=500)
+
+    @model_validator(mode="after")
+    def _something(self) -> "LoanSheetImport":
+        if not self.loans and not self.updates:
+            raise ValueError("Tick at least one loan")
+        return self
 
 
 class PpsrRegistrationLine(CommitmentLineUpdate):

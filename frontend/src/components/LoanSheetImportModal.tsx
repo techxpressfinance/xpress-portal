@@ -10,7 +10,7 @@ import { BROKERAGE_NAME } from '../lib/constants';
 import { ASSET_NOTES_PLACEHOLDER, ASSET_NOTES_REQUIRED, vinLinesError } from '../lib/vin';
 import IdentifierFields from './IdentifierFields';
 import type {
-  CommitmentHolderType, CommitmentSchedule, GuarantorRef, LoanSheetLoan, LoanSheetPreview, PortalLoanMatch,
+  CommitmentHolderType, CommitmentSchedule, GuarantorRef, LoanSheetChange, LoanSheetLoan, LoanSheetPreview, PortalLoanMatch,
 } from '../types';
 
 type FieldType = 'text' | 'number' | 'date' | 'textarea';
@@ -53,6 +53,8 @@ interface Draft {
   guarantors: GuarantorRef[];
   /** Look-alikes in the portal: from the preview, plus any the save turned up. */
   existing: PortalLoanMatch[];
+  /** Fields to change on the loan it matches, as ticked. */
+  changes: string[];
 }
 
 const toDraft = (loan: LoanSheetLoan): Draft => ({
@@ -65,9 +67,22 @@ const toDraft = (loan: LoanSheetLoan): Draft => ({
   keepDuplicates: false,
   guarantors: loan.guarantors,
   existing: loan.existing,
+  changes: [],
 });
+/** Changing the loan it matches, rather than importing it as another. */
+const isUpdate = (d: Draft) => !d.include && d.changes.length > 0;
 
 const money = (n: number) => n.toLocaleString('en-AU', { style: 'currency', currency: 'AUD' });
+const shown = (c: LoanSheetChange, value: string | number | null) => {
+  if (value == null || value === '') return 'Blank';
+  if (c.kind === 'money') return money(Number(value));
+  if (c.kind === 'percent') return `${value}%`;
+  if (c.kind === 'term') return `${value} months`;
+  if (c.kind === 'date') return formatDate(String(value));
+  return String(value);
+};
+const matchText = (e: PortalLoanMatch) =>
+  `Matches ${e.holder_name} · ${e.lender_name}${e.contract_number ? ` · ${e.contract_number}` : ''} · ${money(e.amount)}${e.closed ? ' (closed)' : ''} — ${e.why}`;
 const assetIds = (d: Draft) => [
   ...(d.values.vin ?? '').split('\n').map((v) => v.replace(/\s+/g, '').toUpperCase()).filter(Boolean).map((v) => `VIN ${v}`),
   ...(d.values.serial_numbers ?? '').split('\n').map((v) => v.replace(/\s+/g, '').toUpperCase()).filter(Boolean).map((v) => `Serial ${v}`),
@@ -86,17 +101,19 @@ function blockersOf(d: Draft): string[] {
   return out;
 }
 
-type Group = 'attention' | 'existing' | 'ready' | 'left_out';
+type Group = 'attention' | 'changed' | 'existing' | 'ready' | 'left_out';
 const GROUPS: { key: Group; title: string; hint: string }[] = [
   { key: 'attention', title: 'Check these first', hint: 'Something in the sheet is missing or looks wrong.' },
   { key: 'ready', title: 'Ready', hint: 'Read cleanly from the sheet.' },
+  { key: 'changed', title: 'Different in the sheet', hint: 'Already in the portal, but the sheet has other figures. Tick the ones to change; the rest stay as they are.' },
   { key: 'existing', title: 'Already in the portal', hint: 'Same VIN or contract number as a loan on record. Tick one only if it is a different loan.' },
   { key: 'left_out', title: 'Not loans', hint: 'PPSR registrations with no figures, and rows listed twice.' },
 ];
 
 /**
  * Import a client's loan spreadsheet: upload, check every loan it found, save
- * the ticked ones together. Reading and checking happen on the server
+ * the ticked ones together, along with ticked changes to loans already in the
+ * portal. Reading and checking happen on the server
  * (services/loan_sheet_import.py); nothing is stored until Import is pressed.
  */
 export default function LoanSheetImportModal({ base, holderType, holderId, holderName, onClose, onImported }: {
@@ -105,7 +122,7 @@ export default function LoanSheetImportModal({ base, holderType, holderId, holde
   holderId: string;
   holderName: string;
   onClose: () => void;
-  onImported: (schedule: CommitmentSchedule, count: number) => void;
+  onImported: (schedule: CommitmentSchedule, added: number, updated: number) => void;
 }) {
   const { toast } = useToast();
   const fileRef = useRef<HTMLInputElement>(null);
@@ -185,17 +202,19 @@ export default function LoanSheetImportModal({ base, holderType, holderId, holde
 
   // Grouped by how the loan was read, so a row stays put while it is edited.
   const groupOf = (loan: LoanSheetLoan): Group => {
+    if (loan.update) return 'changed';
     if (loan.existing.length) return 'existing';
     if (!loan.include) return 'left_out';
     return loan.issues.length || blockersOf(toDraft(loan)).length ? 'attention' : 'ready';
   };
 
   const ticked = drafts.filter((d) => d.include);
+  const updating = drafts.filter(isUpdate);
   const blocked = Object.keys(blockers).length;
   const total = ticked.reduce((sum, d) => sum + (Number(d.values.amount) || 0), 0);
 
   const save = async () => {
-    if (!ticked.length || !preview) return;
+    if (!(ticked.length || updating.length) || !preview) return;
     if (blocked) {
       setOpen((o) => new Set([...o, ...Object.keys(blockers)]));
       document.getElementById(`loan-${Object.keys(blockers)[0]}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -218,14 +237,22 @@ export default function LoanSheetImportModal({ base, holderType, holderId, holde
         keep_duplicates: d.keepDuplicates,
         // Ticked with these listed under it: the desk says it is another loan.
         known_matches: d.existing.map((e) => e.id),
+        // As the sheet had it, so the next upload can tell what changed in it.
+        sheet: Object.fromEntries(FIELDS.filter((f) => f.key !== 'notes').map((f) => [f.key, d.source[f.key]])),
       };
     });
+    const updates = updating.map((d) => ({
+      key: d.source.key,
+      line_id: d.source.update!.line_id,
+      keep_duplicates: d.keepDuplicates,
+      changes: d.source.update!.changes.filter((c) => d.changes.includes(c.field)).map((c) => ({ field: c.field, from: c.from, to: c.to })),
+    }));
     setSaving(true);
     try {
-      const { data } = await api.post<{ imported: number; schedule: CommitmentSchedule }>(
-        `${base}/import`, { file_name: preview.file_name, loans },
+      const { data } = await api.post<{ imported: number; updated: number; schedule: CommitmentSchedule }>(
+        `${base}/import`, { file_name: preview.file_name, loans, updates },
       );
-      onImported(data.schedule, data.imported);
+      onImported(data.schedule, data.imported, data.updated);
     } catch (err) {
       const detail = (err as { response?: { data?: { detail?: {
         code?: string; message?: string; problems?: { key: string; message: string; duplicate?: boolean; existing?: PortalLoanMatch[] }[];
@@ -256,7 +283,67 @@ export default function LoanSheetImportModal({ base, holderType, holderId, holde
     return next;
   });
 
+  /** A loan already in the portal, with what its row now says differently. */
+  const renderChanges = (d: Draft) => {
+    const { source } = d;
+    const id = source.key;
+    const update = source.update!;
+    const no = refused[id];
+    const all = d.changes.length === update.changes.length;
+    const setChanges = (changes: string[]) => patch(id, (x) => ({ ...x, changes }));
+    return (
+      <div key={id} id={`loan-${id}`} className="border-b border-border py-4 last:border-b-0">
+        <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1 text-[13.5px] leading-5">
+          <span className="font-semibold text-foreground">{source.lender_name || 'No lender'}</span>
+          <span className="text-muted-foreground">{source.identifier || 'No contract no.'}</span>
+          <span className="text-[12px] text-muted-foreground">Row {source.row}</span>
+          {update.changes.length > 1 && (
+            <button type="button" className="ml-auto text-[12.5px] font-semibold underline underline-offset-2" onClick={() => setChanges(all ? [] : update.changes.map((c) => c.field))}>
+              {all ? 'Untick all' : 'Tick all'}
+            </button>
+          )}
+        </div>
+        {source.existing.map((e) => <p key={e.id} className="mt-0.5 text-[12.5px] leading-5 text-muted-foreground">{matchText(e)}</p>)}
+        {no && <p role="alert" className="mt-1.5 text-[12.5px] font-medium leading-5 text-[var(--led-danger)]">{no.message}</p>}
+        <ul className="mt-2.5 space-y-2">
+          {update.changes.map((c) => (
+            <li key={c.field}>
+              <label className="flex cursor-pointer items-start gap-3 text-[13px] leading-5">
+                <input
+                  type="checkbox"
+                  checked={d.changes.includes(c.field)}
+                  onChange={(e) => setChanges(e.target.checked ? [...d.changes, c.field] : d.changes.filter((f) => f !== c.field))}
+                  className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--led-ink)]"
+                />
+                <span className="grid min-w-0 flex-1 gap-x-4 sm:grid-cols-[150px_1fr_1fr]">
+                  <span className="text-muted-foreground">{c.label}</span>
+                  <span className="min-w-0 whitespace-pre-line break-words"><span className="text-[11.5px] text-muted-foreground">Portal </span>{shown(c, c.from)}</span>
+                  <span className="min-w-0 whitespace-pre-line break-words font-semibold"><span className="text-[11.5px] font-normal text-muted-foreground">Sheet </span>{shown(c, c.to)}</span>
+                  {c.edited_here && <span className="text-[12.5px] text-[var(--led-warning)] sm:col-span-2 sm:col-start-2">Also edited in the portal since the last upload.</span>}
+                </span>
+              </label>
+            </li>
+          ))}
+        </ul>
+        {source.issues.length > 0 && (
+          <ul className="mt-2 space-y-1 text-[12.5px] leading-5 text-[var(--led-warning)]">{source.issues.map((i) => <li key={i.text}>{i.text}</li>)}</ul>
+        )}
+        {update.note && <p className="mt-2 text-[12.5px] text-muted-foreground">{update.note}</p>}
+        {(no?.duplicate || d.keepDuplicates) && (
+          <label className="mt-2 flex cursor-pointer items-center gap-2 text-[12.5px]">
+            <input type="checkbox" checked={d.keepDuplicates} onChange={(e) => patch(id, (x) => ({ ...x, keepDuplicates: e.target.checked }))} className="h-3.5 w-3.5 accent-[var(--led-ink)]" />
+            Keep both loans running with the same asset
+          </label>
+        )}
+        <button type="button" onClick={() => patch(id, (x) => ({ ...x, include: true }))} className="mt-2.5 text-[12.5px] text-muted-foreground underline underline-offset-2">
+          Not the same loan? Import it as a new one
+        </button>
+      </div>
+    );
+  };
+
   const renderLoan = (d: Draft) => {
+    if (d.source.update && !d.include) return renderChanges(d);
     const { source } = d;
     const id = source.key;
     const stops = blockers[id] ?? [];
@@ -368,9 +455,10 @@ export default function LoanSheetImportModal({ base, holderType, holderId, holde
                 ))}
                 {d.existing.map((e) => (
                   <li key={e.id} className="text-muted-foreground">
-                    Matches {e.holder_name} · {e.lender_name}{e.contract_number ? ` · ${e.contract_number}` : ''} · {money(e.amount)}{e.closed ? ' (closed)' : ''} — {e.why}
+                    {matchText(e)}
                   </li>
                 ))}
+                {source.update_note && <li className="text-muted-foreground">{source.update_note}</li>}
               </ul>
             )}
           </div>
@@ -453,7 +541,7 @@ export default function LoanSheetImportModal({ base, holderType, holderId, holde
         <div className="border-b border-border px-6 py-4">
           <h3 id="loan-import-title" className="text-[17px] font-semibold text-foreground">Import loans for {holderName}</h3>
           <p className="mt-0.5 text-[12.5px] text-muted-foreground">
-            {preview ? `${preview.file_name} · nothing is saved until you press Import.` : 'Choose the client’s loan sheet. You’ll check every loan before anything is saved.'}
+            {preview ? `${preview.file_name} · nothing is saved until you press the button below.` : 'Choose the client’s loan sheet. You’ll check every loan before anything is saved.'}
           </p>
         </div>
 
@@ -504,12 +592,18 @@ export default function LoanSheetImportModal({ base, holderType, holderId, holde
             <p className="mr-auto text-[13px]">
               <strong className="tabular-nums">{ticked.length}</strong> loan{ticked.length === 1 ? '' : 's'} · <strong className="tabular-nums">{money(total)}</strong>
               <span className="text-muted-foreground"> · {ticked.filter((d) => d.ours).length} {BROKERAGE_NAME}, {ticked.filter((d) => !d.ours).length} other</span>
+              {updating.length > 0 && <span className="text-muted-foreground"> · changes to {updating.length} already here</span>}
               {blocked > 0 && <span className="font-medium text-[var(--led-danger)]"> · {blocked} to fix</span>}
             </p>
           )}
           <Button type="button" variant="ghost" onClick={onClose} disabled={saving}>Cancel</Button>
           {preview && <Button type="button" variant="secondary" onClick={() => setPreview(null)} disabled={saving}>Choose another file</Button>}
-          {preview && <Button type="button" onClick={() => void save()} loading={saving} disabled={!ticked.length}>Import {ticked.length} loan{ticked.length === 1 ? '' : 's'}</Button>}
+          {preview && <Button type="button" onClick={() => void save()} loading={saving} disabled={!ticked.length && !updating.length}>
+              {[
+                (ticked.length > 0 || !updating.length) && `Import ${ticked.length} loan${ticked.length === 1 ? '' : 's'}`,
+                updating.length > 0 && `${ticked.length ? 'update' : 'Update'} ${updating.length}${ticked.length ? '' : ` loan${updating.length === 1 ? '' : 's'}`}`,
+              ].filter(Boolean).join(', ')}
+            </Button>}
         </div>
       </div>
     </div>,

@@ -259,3 +259,102 @@ def test_unusable_files_are_refused():
         assert _preview(tc, h, org_id, b"x", "loans.xls").status_code == 400
         res = _preview(tc, h, org_id, _book(("Empty", [["nothing here"]], [])))
         assert res.status_code == 400 and "No loans found" in res.json()["detail"]
+
+
+SHEET_FIELDS = tuple(f for f in FIELDS if f not in ("key", "notes", "arranged_by_us"))
+
+
+def _updates(loan, *fields, **extra):
+    return {"key": loan["key"], "line_id": loan["update"]["line_id"], **extra,
+            "changes": [{k: c[k] for k in ("field", "from", "to")} for c in loan["update"]["changes"] if not fields or c["field"] in fields]}
+
+
+def test_uploading_a_changed_sheet_offers_only_what_changed():
+    h, client_h, org_id, _ = _setup()
+
+    def sheet(repayment=1600, term=36, balloon=0, amount=20000, contract="PX100200"):
+        return _book(("Fleet", [
+            HEAD,
+            [1, datetime(2024, 1, 5), "Selfo", "CM260654", "Truck", V[20], 50000, 1800, repayment, term, balloon, None],
+            [2, datetime(2024, 2, 5), "Private", contract, "Overdraft", None, amount, None, 400, 60, None, None],
+        ], []))
+    with TestClient(app) as tc:
+        base = f"/api/commitment-schedules/organization/{org_id}"
+        rows = lambda: {r["contract_number"]: r for s in tc.get(base, headers=h).json()["sections"] for r in s["rows"]}
+        read = lambda **kw: _preview(tc, h, org_id, sheet(**kw)).json()["sheets"][0]["loans"]
+        send = lambda *updates: tc.post(f"{base}/import", json={"file_name": "loans.xlsx", "updates": list(updates)}, headers=h)
+        loans = read()
+        assert all(x["update"] is None for x in loans)
+        body = _payload(loans)
+        for line, x in zip(body["loans"], loans):
+            line["sheet"] = {f: x[f] for f in SHEET_FIELDS}
+        body["loans"][0].update(lender_name="Selfco", amount=51000)  # corrected on the way in
+        assert tc.post(f"{base}/import", json=body, headers=h).status_code == 201
+
+        # The same sheet again: the correction is not offered back.
+        assert all(x["existing"] and x["update"] is None for x in read())
+
+        truck, overdraft = read(repayment=1650, term=48, amount=25000)
+        assert [(c["field"], c["from"], c["to"]) for c in truck["update"]["changes"]] == [("term_months", 36, 48), ("repayment_amount", 1600, 1650)]
+        assert truck["update"]["note"] and not truck["include"]
+        # No VIN and a new amount: found by its contract number, not offered as a new loan.
+        assert not overdraft["include"] and [c["field"] for c in overdraft["update"]["changes"]] == ["amount"]
+
+        assert tc.post(f"{base}/import", json={"updates": [_updates(truck)]}, headers=client_h).status_code == 403
+        assert tc.post(f"{base}/import", json={"loans": []}, headers=h).status_code == 422
+        # Only the ticked one changes; the end date follows the term.
+        res = send(_updates(truck, "term_months"))
+        assert res.status_code == 201 and (res.json()["imported"], res.json()["updated"]) == (0, 1)
+        row = rows()["CM260654"]
+        assert (row["term_months"], row["monthly_repayment"], row["amount"], row["end_date"]) == (48, 1600, 51000, "2028-01-05")
+        [left] = read(repayment=1650, term=48)[0]["update"]["changes"]
+        assert left["field"] == "repayment_amount" and not left["edited_here"]
+
+        # Changed here after the preview was read: refused, and nothing else goes through.
+        line = f"{base}/lines/{row['id']}"
+        assert tc.patch(line, json={"repayment_amount": 1700}, headers=h).status_code == 200
+        res = send(_updates(truck, "repayment_amount"), _updates(overdraft))
+        assert res.status_code == 409 and "Monthly repayment changed in the portal" in res.json()["detail"]["problems"][0]["message"]
+        assert rows()["PX100200"]["amount"] == 20000
+        assert read(repayment=1650, term=48)[0]["update"]["changes"][0]["edited_here"]
+        assert send(_updates(overdraft)).status_code == 201 and rows()["PX100200"]["amount"] == 25000
+
+
+def test_sheet_changes_blanks_other_clients_and_shared_vins():
+    h, _, org_id, person_id = _setup()
+
+    def sheet(*rows):
+        return _book(("Fleet", [HEAD, *rows], []))
+    one = [1, datetime(2024, 1, 5), "Selfco", "CM300100", "Truck", V[21], 50000, 1800, 1600, 36, 9000, None]
+    two = [2, datetime(2024, 2, 5), "Metro", "CM300200", "Trailer", V[22], 30000, None, 900, 48, None, None]
+    with TestClient(app) as tc:
+        base = f"/api/commitment-schedules/organization/{org_id}"
+        first = _preview(tc, h, org_id, sheet(one, two)).json()["sheets"][0]["loans"]
+        assert tc.post(f"{base}/import", json=_payload(first), headers=h).status_code == 201
+        # A blank clears nothing.
+        blank = _preview(tc, h, org_id, sheet([*one[:8], None, None, None, None])).json()["sheets"][0]["loans"][0]
+        assert blank["existing"] and blank["update"] is None
+        # On another client's page the loan is matched but can't be changed from there.
+        url = f"/api/commitment-schedules/contact/{person_id}/import"
+        res = tc.post(f"{url}/preview", files={"file": ("x.xlsx", sheet([*one[:8], 1999, *one[9:]]), "application/octet-stream")}, headers=h)
+        there = res.json()["sheets"][0]["loans"][0]
+        assert there["update"] is None and "another client" in there["update_note"]
+        # A new VIN that another running loan carries is held until the desk says keep both.
+        swapped = _preview(tc, h, org_id, sheet([*two[:5], V[21], *two[6:]])).json()["sheets"][0]["loans"][0]
+        assert [c["field"] for c in swapped["update"]["changes"]] == ["vin"]
+        mine = next(r["id"] for s in tc.get(base, headers=h).json()["sections"] for r in s["rows"] if r["contract_number"] == "CM300200")
+        change = {"key": "0:2", "line_id": mine, "changes": [{"field": "vin", "from": V[22], "to": V[21]}]}
+        assert tc.post(url, json={"updates": [change]}, headers=h).status_code == 409  # not this holder's loan
+        res = tc.post(f"{base}/import", json={"updates": [change]}, headers=h)
+        assert res.status_code == 409 and res.json()["detail"]["problems"][0]["duplicate"]
+        assert tc.post(f"{base}/import", json={"updates": [{**change, "keep_duplicates": True}]}, headers=h).status_code == 201
+        # A refinance written over the old row is a new loan, not a change to the old one.
+        refi = _preview(tc, h, org_id, sheet([1, datetime(2025, 6, 5), "Shift", "SH900900", "Truck", V[21], 42000, None, 1500, 36, None, None]))
+        refi = refi.json()["sheets"][0]["loans"][0]
+        assert refi["update"] is None and "newer loan" in refi["update_note"]
+        # An overdraft with no date, contract or VIN: a new repayment doesn't make it a new loan.
+        bare = lambda repayment: sheet([3, None, "Metro", None, "Overdraft", None, 77000, None, repayment, None, None, None])
+        loans = _preview(tc, h, org_id, bare(500)).json()["sheets"][0]["loans"]
+        assert tc.post(f"{base}/import", json=_payload(loans), headers=h).status_code == 201
+        [again] = _preview(tc, h, org_id, bare(550)).json()["sheets"][0]["loans"]
+        assert not again["include"] and [c["field"] for c in again["update"]["changes"]] == ["repayment_amount"]
