@@ -139,16 +139,18 @@ def download_schedule_xlsx(
     columns: Optional[str] = Query(None, max_length=1000),
     view: Optional[str] = Query(None, max_length=20),
     include_closed: bool = Query(False),
+    include_arrears: bool = Query(False),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role("admin", "broker")),
     tenant_id: str = Depends(get_tenant_id),
 ):
     holder = schedules.get_holder(db, holder_type, holder_id, tenant_id)
     view_key = schedules.parse_view(view)
-    keys = schedules.parse_columns(columns, view_key)
+    keys = schedules.parse_columns(columns, view_key, include_arrears)
     content = schedules.to_xlsx(schedules.build(db, holder, tenant_id), keys, view_key, include_closed=include_closed)
     log_activity(db, current_user.id, "commitment_schedule_downloaded", holder_type, holder.id,
-                 {"format": "xlsx", "view": view_key, "columns": keys, "include_closed": include_closed}, tenant_id=tenant_id)
+                 {"format": "xlsx", "view": view_key, "columns": keys, "include_closed": include_closed,
+                  "include_arrears": include_arrears}, tenant_id=tenant_id)
     db.commit()
     safe = re.sub(r"[^\w\s-]", "", schedules.holder_name(holder)).strip().replace(" ", "-") or "schedule"
     return Response(
@@ -201,7 +203,7 @@ def add_other_commitment(
     return schedules.build(db, holder, tenant_id)
 
 
-_NOT_FIELDS = {"close_previous", "keep_duplicates", "contract_status", "ended_on", "guarantor_contact_ids", "key"}
+_NOT_FIELDS = {"close_previous", "keep_duplicates", "contract_status", "ended_on", "guarantor_contact_ids", "key", "known_matches"}
 
 
 def _new_line(db: Session, holder, data: CommitmentLineCreate, user_id: str, tenant_id: str) -> LendingHistoryEntry:
@@ -221,6 +223,29 @@ def _new_line(db: Session, holder, data: CommitmentLineCreate, user_id: str, ten
     set_contract_status(db, entry, data.contract_status, data.ended_on, user_id, tenant_id)
     db.flush()  # sessions don't autoflush: the duplicate check must see a closure
     return entry
+
+
+def _refuse_already_held(db: Session, holder, lines: list, tenant_id: str) -> None:
+    """Stop an import from adding a loan the portal already has: the preview may
+    be out of date (a second tab, a colleague, a retry after a timeout)."""
+    # Two imports for one client take turns, so the second sees what the first added.
+    db.query(type(holder).id).filter(type(holder).id == holder.id).with_for_update().one()
+    entries = db.query(LendingHistoryEntry).filter(LendingHistoryEntry.tenant_id == tenant_id).all()
+    problems = []
+    for line in lines:
+        found = [m for m in loan_sheet_import.portal_matches(line.model_dump(mode="json"), entries, holder.id)
+                 if m["id"] not in line.known_matches]
+        if found:
+            problems.append({"key": line.key, "existing": found, "duplicate": True, "message": "Already in the portal: " + "; ".join(
+                f"{m['holder_name']}'s {m['lender_name']} loan" + (f" ({m['contract_number']})" if m["contract_number"] else "")
+                + f", {m['why']}" for m in found)})
+    if problems:
+        db.rollback()
+        raise HTTPException(status_code=409, detail={
+            "code": "import_problems",
+            "message": f"Nothing was saved — {len(problems)} {'are' if len(problems) != 1 else 'is'} already in the portal.",
+            "problems": problems,
+        })
 
 
 # ── Import from the desk's loan spreadsheets ─────────────────────────
@@ -268,6 +293,7 @@ def import_loan_sheet(
     """Add the loans the desk ticked, all of them or none. Problems come back
     together, each against its loan's key."""
     holder = schedules.get_holder(db, holder_type, holder_id, tenant_id)
+    _refuse_already_held(db, holder, data.loans, tenant_id)
     problems: list[dict] = []
     added: list[tuple[str, bool, LendingHistoryEntry]] = []
     for line in data.loans:
@@ -343,11 +369,12 @@ def import_ppsr(
     """Save the registrations the desk ticked, all of them or none: onto the loan
     chosen for each, or as a new line."""
     holder = schedules.get_holder(db, holder_type, holder_id, tenant_id)
+    _refuse_already_held(db, holder, [reg for reg in data.registrations if not reg.line_id], tenant_id)
     problems: list[dict] = []
     saved: list[tuple[str, bool, LendingHistoryEntry, tuple[set[str], set[str]]]] = []
     added = updated = 0
     for reg in data.registrations:
-        values = reg.model_dump(exclude_unset=True, exclude={"line_id"})
+        values = reg.model_dump(exclude_unset=True, exclude={"line_id", "known_matches"})
         try:
             if reg.line_id:
                 entry = _get_line(db, holder, reg.line_id, tenant_id)

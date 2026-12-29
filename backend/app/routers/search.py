@@ -14,6 +14,7 @@ from app.models.contact import Organization
 from app.models.document import Document
 from app.models.loan_application import LoanApplication
 from app.models.user import User
+from app.services.entity_filters import entity_type_counts, filter_entity_type
 from app.services.query_utils import active_user_clauses, escape_like
 from app.services.scoring import score as _score, tokenize as _tokenize
 from app.services.search_cache import get_searchable_applications, get_searchable_contacts
@@ -51,6 +52,7 @@ def _enum_str(value) -> Optional[str]:
 def global_search(
     q: str = Query(..., min_length=2, max_length=100),
     limit: int = Query(10, ge=1, le=25),
+    entity_type: Optional[str] = Query(None, description="Only entities of this type, as on the Entities list"),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role("admin", "broker")),
     tenant_id: str = Depends(get_tenant_id),
@@ -216,10 +218,9 @@ def global_search(
     if len(digits) >= 4:
         org_clauses.append(Organization.abn.ilike(f"%{escape_like(digits)}%", escape="\\"))
 
+    matching_orgs = db.query(Organization).filter(Organization.tenant_id == tenant_id).filter(or_(*org_clauses))
     orgs = (
-        db.query(Organization)
-        .filter(Organization.tenant_id == tenant_id)
-        .filter(or_(*org_clauses))
+        filter_entity_type(matching_orgs, entity_type)
         .order_by(Organization.created_at.desc())
         .limit(candidate_limit)
         .all()
@@ -238,6 +239,7 @@ def global_search(
             "name": o.name,
             "abn": o.abn,
             "industry": o.industry,
+            "entity_type": o.entity_type,
             "created_at": o.created_at.isoformat() if o.created_at else None,
         }
         for o in scored_orgs[:limit]
@@ -299,6 +301,8 @@ def global_search(
         "users": user_results,
         "contacts": contact_results,
         "organizations": org_results,
+        # Every matching entity, whichever type is being shown.
+        "entity_type_counts": entity_type_counts(matching_orgs),
         "documents": doc_results,
         "query": q,
     }

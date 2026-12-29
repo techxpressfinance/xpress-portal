@@ -9,6 +9,7 @@ import {
   formatRepayment,
   lenderNames,
 } from '../../lib/arrears';
+import { formatDate } from '../../lib/utils';
 import type { ArrearsRecord } from '../../types';
 
 /**
@@ -101,7 +102,7 @@ export default function ArrearsTable({
                 {/* Only the states worth acting on get a chip; "open, no proof
                     yet" is the norm and says nothing, so it stays quiet. */}
                 <div className="flex flex-wrap gap-1">
-                  {r.resolved && <Badge type="custom" value="resolved" label="Resolved" className="led-chip-success" />}
+                  {r.resolved && <Badge type="custom" value="resolved" label={r.rectified_on ? `Rectified ${formatDate(r.rectified_on)}` : 'Resolved'} className="led-chip-success" />}
                   {r.proof_of_payment_received && (
                     <Badge type="custom" value="proof" label="Proof" className="led-chip-info" />
                   )}
@@ -126,7 +127,7 @@ export function ArrearsPrintTable({ records }: { records: ArrearsRecord[] }) {
     <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '9px' }}>
       <thead>
         <tr style={{ borderBottom: '1px solid #333' }}>
-          {['Entity', 'Client', 'Lender', 'Repayment', 'Arrears', 'Days', 'Bucket', 'Contract no.', 'VIN / serial', 'Asset', 'Loan type', 'Resolved', 'Proof'].map((h) => (
+          {['Entity', 'Client', 'Lender', 'Repayment', 'Arrears', 'Days', 'Bucket', 'Contract no.', 'VIN / serial', 'Asset', 'Loan type', 'Rectified', 'Proof'].map((h) => (
             <th key={h} style={{ padding: '4px 5px', textAlign: 'left', color: '#111' }}>{h}</th>
           ))}
         </tr>
@@ -145,7 +146,7 @@ export function ArrearsPrintTable({ records }: { records: ArrearsRecord[] }) {
             <td style={{ padding: '4px 5px', color: '#111' }}>{(r.identifier_type === 'serial' ? r.serial_number : r.vin) || '—'}</td>
             <td style={{ padding: '4px 5px', color: '#111' }}>{r.asset_details || '—'}</td>
             <td style={{ padding: '4px 5px', color: '#111' }}>{fileTypeLabel(r.file_type)}</td>
-            <td style={{ padding: '4px 5px', color: '#111' }}>{r.resolved ? 'Yes' : 'No'}</td>
+            <td style={{ padding: '4px 5px', color: '#111' }}>{r.resolved ? (r.rectified_on ? formatDate(r.rectified_on) : 'Yes') : 'No'}</td>
             <td style={{ padding: '4px 5px', color: '#111' }}>{r.proof_of_payment_received ? 'Yes' : 'No'}</td>
           </tr>
         ))}

@@ -5,6 +5,7 @@ import { useToast } from './Toast';
 import { Button, DatePicker, Input } from './ui';
 import { Dropdown, FieldGroup } from './importFields';
 import { formatDate, getErrorMessage } from '../lib/utils';
+import { BROKERAGE_NAME } from '../lib/constants';
 import { ASSET_NOTES_PLACEHOLDER, ASSET_NOTES_REQUIRED, vinLinesError } from '../lib/vin';
 import IdentifierFields from './IdentifierFields';
 import type { CommitmentRow, CommitmentSchedule, PpsrPreview, PpsrRegistration } from '../types';
@@ -42,6 +43,8 @@ interface Draft {
   ours: boolean;
   values: Record<FieldKey, string>;
   keepDuplicates: boolean;
+  /** Loans the save found it on already; sent back once the desk keeps both. */
+  matches: string[];
 }
 interface Certificate { id: string; name: string; scanned: boolean; url: string; drafts: Draft[] }
 
@@ -57,6 +60,7 @@ function toDraft(source: PpsrRegistration, file: string): Draft {
     ours: false,
     values: Object.fromEntries(Object.keys(FIELDS).map((k) => [k, read[k as FieldKey] ?? ''])) as Record<FieldKey, string>,
     keepDuplicates: false,
+    matches: [],
   };
 }
 
@@ -164,6 +168,7 @@ export default function PpsrImportModal({ base, holderName, schedule, onClose, o
         ...body,
         key: d.id,
         keep_duplicates: d.keepDuplicates,
+        known_matches: d.keepDuplicates ? d.matches : [],
         ...(d.lineId ? { line_id: d.lineId, lender_name: undefined } : { repayment_frequency: 'monthly', arranged_by_us: d.ours }),
       };
     });
@@ -175,9 +180,13 @@ export default function PpsrImportModal({ base, holderName, schedule, onClose, o
       onImported(data.schedule, data.added, data.updated);
     } catch (err) {
       const detail = (err as { response?: { data?: { detail?: {
-        code?: string; message?: string; problems?: { key: string; message: string; duplicate?: boolean }[];
+        code?: string; message?: string; problems?: { key: string; message: string; duplicate?: boolean; existing?: { id: string }[] }[];
       } } } }).response?.data?.detail;
       if (detail?.code === 'import_problems' && detail.problems?.length) {
+        const found = new Map(detail.problems.map((p) => [p.key, (p.existing ?? []).map((e) => e.id)]));
+        setCertificates((all) => all.map((c) => ({
+          ...c, drafts: c.drafts.map((d) => ({ ...d, matches: [...d.matches, ...(found.get(d.id) ?? [])] })),
+        })));
         setRefused(Object.fromEntries(detail.problems.map((p) => [p.key, { message: p.message, duplicate: !!p.duplicate }])));
         toast(detail.message ?? 'Nothing was saved', 'error');
       } else {
@@ -326,7 +335,7 @@ export default function PpsrImportModal({ base, holderName, schedule, onClose, o
                   <label className={LABEL} htmlFor={`${id}-ours`}>Arranged by</label>
                   <Dropdown id={`${id}-ours`} value={d.ours ? 'ours' : 'other'} onChange={(e) => patch(id, (x) => ({ ...x, ours: e.target.value === 'ours' }))}>
                     <option value="other">Other / direct</option>
-                    <option value="ours">Ours</option>
+                    <option value="ours">{BROKERAGE_NAME}</option>
                   </Dropdown>
                 </div>
                 {field('serial_numbers', 'sm:col-span-3')}

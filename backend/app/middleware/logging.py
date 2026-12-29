@@ -8,6 +8,8 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from app.config import JWT_SECRET_KEY
+from app.logging_setup import RequestContext, query_names, redact, request_context
+from app.middleware.tenant import resolve_tenant_slug
 
 logger = logging.getLogger("xpress.access")
 
@@ -29,41 +31,40 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         request_id = str(uuid.uuid4())[:8]
         request.state.request_id = request_id
+        user_id, role = _extract_user_from_request(request)
+        # Never reset: a crash is logged by the global exception handler, outside
+        # this middleware, and still needs it. Each request runs in its own context.
+        # The tenant is the one asked for, which login and unknown-tenant requests have too.
+        request_context.set(RequestContext(request_id, resolve_tenant_slug(request) or "-", user_id))
         start = time.time()
 
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except Exception:
+            # The exception handler logs the traceback at ERROR; this is only the
+            # access line, kept below ERROR so one crash is one Sentry report.
+            self._log(logging.WARNING, request, 500, start, role, "-")
+            raise
 
-        duration_ms = (time.time() - start) * 1000
         status_code = response.status_code
-
-        client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown")
-        tenant = getattr(request.state, "tenant_slug", None) or request.headers.get("x-tenant-slug", "-")
-        user_id, role = _extract_user_from_request(request)
-        query = f"?{request.url.query}" if request.url.query else ""
-        user_agent = request.headers.get("user-agent", "-")[:80]
-        content_length = response.headers.get("content-length", "-")
-
-        msg = "%s %s%s %s %.0fms | ip=%s tenant=%s user=%s role=%s size=%s ua=%s"
-        args = (
-            request.method,
-            request.url.path,
-            query,
-            status_code,
-            duration_ms,
-            client_ip,
-            tenant,
-            user_id,
-            role,
-            content_length,
-            user_agent,
-        )
-
-        if status_code >= 500:
-            logger.error(msg, *args)
-        elif status_code >= 400:
-            logger.warning(msg, *args)
-        else:
-            logger.info(msg, *args)
+        level = logging.ERROR if status_code >= 500 else logging.WARNING if status_code >= 400 else logging.INFO
+        self._log(level, request, status_code, start, role, response.headers.get("content-length", "-"))
 
         response.headers["X-Request-ID"] = request_id
         return response
+
+    @staticmethod
+    def _log(level: int, request: Request, status_code: int, start: float, role: str, size: str) -> None:
+        logger.log(
+            level,
+            "%s %s%s %s %.0fms | ip=%s role=%s size=%s ua=%s",
+            request.method,
+            redact(request.url.path),
+            query_names(request.url.query),
+            status_code,
+            (time.time() - start) * 1000,
+            request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown"),
+            role,
+            size,
+            request.headers.get("user-agent", "-")[:80],
+        )

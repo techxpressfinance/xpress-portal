@@ -6,15 +6,16 @@ import api from '../../api/client';
 import { useToast } from '../../components/Toast';
 import DuplicateReviewModal from '../../components/DuplicateReviewModal';
 import { DuplicateWarning } from '../../components/DuplicateWarning';
+import EntityTypeFilter from '../../components/EntityTypeFilter';
 import TrustNoAbnDialog from '../../components/TrustNoAbnDialog';
 import { useOrganizationDuplicateCheck } from '../../hooks/useDuplicateCheck';
 import { useDiscardGuard } from '../../hooks/useDiscardGuard';
 import { Card, PageHeader, Button, Badge, Input, Select, AbrResultCard, AbrNameSearchResults, EmptyState, TableSkeleton } from '../../components/ui';
 import { formatDate, getErrorMessage } from '../../lib/utils';
-import { ENTITY_TYPES, ENTITY_TYPE_CONFIG, TRUST_TYPES, hasAcn } from '../../lib/constants';
+import { ENTITY_TYPES, ENTITY_TYPE_CONFIG, TRUST_TYPES, entityTypeFilterLabel, hasAcn } from '../../lib/constants';
 import { useAbrLookup, useAbrNameSearch } from '../../hooks/useAbrLookup';
 import { abnValidationError, acnFromAbn, acnValidationError, formatAcn } from '../../lib/acn';
-import type { EntityType, Organization, PaginatedResponse, TrustType } from '../../types';
+import type { EntityType, EntityTypeCounts, EntityTypeFilterValue, Organization, PaginatedResponse, TrustType } from '../../types';
 
 interface NewCompanyForm {
   name: string;
@@ -255,18 +256,6 @@ function NewCompanyModal({ onClose, onCreated }: { onClose: () => void; onCreate
   );
 }
 
-// The list's type filters. Companies include corporate trustees; "Not set"
-// finds entities whose structure was never picked (fix them from the entity).
-type TypeFilter = '' | 'sole_trader' | 'company' | 'trust' | 'partnership' | 'none';
-const TYPE_FILTERS: { value: TypeFilter; label: string }[] = [
-  { value: '', label: 'All' },
-  { value: 'sole_trader', label: 'Sole traders' },
-  { value: 'company', label: 'Companies' },
-  { value: 'trust', label: 'Trusts' },
-  { value: 'partnership', label: 'Partnerships' },
-  { value: 'none', label: 'Not set' },
-];
-
 export default function Companies() {
   const { toast } = useToast();
   const navigate = useNavigate();
@@ -277,8 +266,8 @@ export default function Companies() {
   const [total, setTotal] = useState(0);
   const [showNew, setShowNew] = useState(false);
   const [showDedupe, setShowDedupe] = useState(false);
-  const [typeFilter, setTypeFilter] = useState<TypeFilter>('');
-  const [typeCounts, setTypeCounts] = useState<Partial<Record<TypeFilter | 'all', number>>>({});
+  const [typeFilter, setTypeFilter] = useState<EntityTypeFilterValue>('');
+  const [typeCounts, setTypeCounts] = useState<EntityTypeCounts>({});
   const perPage = 20;
 
   // What the list shows: the submitted search, the type filter and the page.
@@ -291,7 +280,7 @@ export default function Companies() {
     const params = new URLSearchParams({ page: String(page), per_page: String(perPage) });
     if (query) params.set('search', query);
     if (typeFilter) params.set('entity_type', typeFilter);
-    api.get<PaginatedResponse<Organization> & { type_counts?: Record<string, number> }>(`/organizations?${params}`)
+    api.get<PaginatedResponse<Organization> & { type_counts?: EntityTypeCounts }>(`/organizations?${params}`)
       .then(({ data }) => {
         if (cancelled) return;
         setCompanies(data.items);
@@ -303,7 +292,7 @@ export default function Companies() {
     return () => { cancelled = true; };
   }, [page, query, typeFilter, reloadKey, toast]);
 
-  const refetch = (changes: { page?: number; query?: string; type?: TypeFilter } = {}) => {
+  const refetch = (changes: { page?: number; query?: string; type?: EntityTypeFilterValue } = {}) => {
     setLoading(true);
     if (changes.page !== undefined) setPage(changes.page);
     if (changes.query !== undefined) setQuery(changes.query);
@@ -316,10 +305,10 @@ export default function Companies() {
     refetch({ page: 1, query: search.trim() });
   };
 
-  const chooseType = (t: TypeFilter) => refetch({ page: 1, type: t });
+  const chooseType = (t: EntityTypeFilterValue) => refetch({ page: 1, type: t });
 
   const totalPages = Math.ceil(total / perPage);
-  const filterLabel = TYPE_FILTERS.find((f) => f.value === typeFilter)?.label.toLowerCase();
+  const filterLabel = entityTypeFilterLabel(typeFilter);
 
   return (
     <div className="space-y-6">
@@ -345,25 +334,7 @@ export default function Companies() {
           <Button type="submit" size="sm">Search</Button>
         </form>
 
-        <div className="flex flex-wrap gap-1.5 mb-4" role="radiogroup" aria-label="Entity type">
-          {TYPE_FILTERS.filter((f) => f.value !== 'none' || (typeCounts.none ?? 0) > 0 || typeFilter === 'none').map((f) => {
-            const count = typeCounts[f.value || 'all'];
-            const on = typeFilter === f.value;
-            return (
-              <button
-                key={f.value || 'all'}
-                type="button"
-                role="radio"
-                aria-checked={on}
-                onClick={() => chooseType(f.value)}
-                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12.5px] font-medium transition-colors ${on ? 'border-foreground bg-foreground text-background' : 'border-border text-muted-foreground hover:text-foreground hover:border-foreground/40'}`}
-              >
-                {f.label}
-                {count != null && <span className={`tabular-nums ${on ? 'opacity-80' : 'opacity-70'}`}>{count}</span>}
-              </button>
-            );
-          })}
-        </div>
+        <EntityTypeFilter value={typeFilter} counts={typeCounts} onChange={chooseType} className="mb-4" />
 
         {loading ? (
           <div className="overflow-x-auto">

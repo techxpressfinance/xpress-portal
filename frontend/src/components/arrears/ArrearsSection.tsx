@@ -19,9 +19,15 @@ import ArrearsTable from './ArrearsTable';
 export default function ArrearsSection({
   contact,
   organization,
+  refreshKey = 0,
+  onChanged,
 }: {
   contact?: { id: string; name: string };
   organization?: { id: string; name: string };
+  /** Bump to reload — a record was changed from the commitment schedule. */
+  refreshKey?: number;
+  /** A record was added or changed here. */
+  onChanged?: () => void;
 }) {
   const { toast } = useToast();
   const [records, setRecords] = useState<ArrearsRecord[]>([]);
@@ -51,7 +57,7 @@ export default function ArrearsSection({
     }
   }, [contact?.id, organization?.id, toast]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(); }, [load, refreshKey]);
 
   /** One-click CSV of everything in this party's book — the "download the
    *  arrears records for this client" action, right where the book lives.
@@ -150,7 +156,7 @@ export default function ArrearsSection({
         <ArrearsDetailPanel
           recordId={selectedId}
           onClose={() => setSelectedId(null)}
-          onChanged={() => load()}
+          onChanged={() => { load(); onChanged?.(); }}
           onEdit={(r) => { setSelectedId(null); setEditing(r); }}
         />
       )}
@@ -161,7 +167,7 @@ export default function ArrearsSection({
           fixedContact={contact ?? null}
           fixedOrganization={organization ?? null}
           onClose={() => { setCreating(false); setEditing(null); }}
-          onSaved={() => { setCreating(false); setEditing(null); load(); }}
+          onSaved={() => { setCreating(false); setEditing(null); load(); onChanged?.(); }}
         />
       )}
 

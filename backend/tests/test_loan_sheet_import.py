@@ -177,6 +177,39 @@ def test_preview_then_import_and_import_again():
         assert tc.delete(line, headers=h).status_code == 200
 
 
+def test_a_stale_preview_cannot_import_a_loan_twice():
+    """A second tab or a retry sends loans the portal has gained since. Those with
+    no VIN used to go in twice."""
+    h, _, org_id, _ = _setup()
+    loans = _loans([
+        HEAD,
+        [1, datetime(2024, 1, 5), "NAB", "NB100200", "Overdraft", None, 50000, 1800, 1600, 36, 0, None],
+        [2, datetime(2024, 2, 5), "Metro", None, "Fitout", None, 20000, None, 400, 60, None, None],
+        [3, datetime(2024, 3, 5), "Shift", None, "Forklift", None, 30000, None, 700, 48, None, None],
+    ])
+    loans[2].update(serial_numbers="FL-778", identifier_notes="Dealer")
+    with TestClient(app) as tc:
+        base = f"/api/commitment-schedules/organization/{org_id}"
+        count = lambda: sum(len(s["rows"]) for s in tc.get(base, headers=h).json()["sections"])
+        body = _payload(loans)
+        assert tc.post(f"{base}/import", json=body, headers=h).status_code == 201
+        # "Keep both with the same asset" doesn't wave the same loan through either.
+        for again in (body, _payload(loans, keep_duplicates=True)):
+            res = tc.post(f"{base}/import", json=again, headers=h)
+            problems = res.json()["detail"]["problems"]
+            assert res.status_code == 409 and len(problems) == 3 and count() == 3
+        assert [p["existing"][0]["why"] for p in problems] == ["same contract no.", "same amount and start date", "same serial number"]
+        # A loan paid off since is still the same loan.
+        [line] = [r["id"] for s in tc.get(base, headers=h).json()["sections"] for r in s["rows"] if r["lender_name"] == "Metro"]
+        assert tc.post(f"/api/commitment-schedules/contracts/{line}/close", json={"status": "paid_off", "ended_on": "2025-01-01"},
+                       headers=h).status_code == 200
+        only = {**body, "loans": [body["loans"][1]]}
+        assert tc.post(f"{base}/import", json=only, headers=h).status_code == 409
+        # Unless the desk, shown the match, says it is a different one.
+        only["loans"][0]["known_matches"] = [line]
+        assert tc.post(f"{base}/import", json=only, headers=h).status_code == 201
+
+
 def test_import_is_all_or_nothing():
     h, _, org_id, _ = _setup()
     loans = _loans([

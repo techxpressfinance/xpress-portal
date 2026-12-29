@@ -14,8 +14,22 @@ from __future__ import annotations
 import logging
 
 from app.config import APP_RELEASE, ENVIRONMENT, SENTRY_DSN, SENTRY_TRACES_SAMPLE_RATE
+from app.logging_setup import redact, request_context
 
 logger = logging.getLogger(__name__)
+
+
+def _redact_all(value):
+    """Redact every string in an event: a URL can turn up in the log message, its
+    parameters, the exception text, the transaction name or a traced call."""
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, dict):
+        # Tracing records an outgoing call's query string under its own key.
+        return {k: _redact_all(v) for k, v in value.items() if k != "http.query"}
+    if isinstance(value, (list, tuple)):
+        return [_redact_all(v) for v in value]
+    return value
 
 
 def _scrub(event, _hint):
@@ -23,17 +37,15 @@ def _scrub(event, _hint):
     if request:
         for key in ("data", "cookies", "headers", "query_string", "env"):
             request.pop(key, None)
-        # Magic-link and tracking tokens ride in the path.
-        url = request.get("url") or ""
-        for marker in ("/api/public/apply/", "/api/public/track/"):
-            if marker in url:
-                request["url"] = url.split(marker)[0] + marker + "[token]"
     # Log breadcrumbs carry request paths and recipient addresses.
     event.pop("breadcrumbs", None)
     user = event.get("user")
     if user:
         event["user"] = {"id": user.get("id")} if user.get("id") else {}
-    return event
+    ctx = request_context.get()
+    if ctx:
+        event["tags"] = {**(event.get("tags") or {}), "request_id": ctx.request_id, "tenant": ctx.tenant}
+    return _redact_all(event)
 
 
 def _git_commit() -> str | None:
@@ -70,6 +82,7 @@ def init_error_tracking() -> bool:
         max_request_body_size="never",
         traces_sample_rate=SENTRY_TRACES_SAMPLE_RATE,
         before_send=_scrub,
+        before_send_transaction=_scrub,
         integrations=[LoggingIntegration(level=None, event_level=logging.ERROR)],
     )
     logger.info("Error tracking enabled (environment=%s)", ENVIRONMENT)

@@ -27,6 +27,7 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import inspect
 
 from app.database import engine
+from app.logging_setup import configure_logging
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +69,7 @@ def migrate() -> None:
 
 
 def main(argv: list[str]) -> int:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-8s %(name)s: %(message)s")
+    configure_logging()
     if "--check" in argv:
         current, head = current_revision(), head_revision()
         if current == head:

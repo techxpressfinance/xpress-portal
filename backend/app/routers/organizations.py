@@ -50,6 +50,7 @@ from app.services.dedupe import (
     merge_organizations,
     org_signals,
 )
+from app.services.entity_filters import entity_type_counts, filter_entity_type
 from app.services.organizations import abn_history, clear_abr, parse_trading_names, refresh_from_abr
 from app.services.query_utils import escape_like
 from app.services.tenant_scope import get_tenant_id
@@ -222,18 +223,6 @@ def _trust_party_dict(party: TrustParty) -> dict:
     }
 
 
-# The Entities list's type filters. A corporate trustee is a company, so it
-# shows under Companies (and can still be picked on its own as "trustee").
-# "none" finds entities whose structure was never set.
-ENTITY_TYPE_FILTERS: dict[str, tuple[str, ...]] = {
-    "sole_trader": ("sole_trader",),
-    "company": ("company", "trustee"),
-    "trust": ("trust",),
-    "partnership": ("partnership",),
-    "trustee": ("trustee",),
-}
-
-
 @router.get("", response_model=PaginatedOrganizations)
 def list_organizations(
     page: int = Query(1, ge=1),
@@ -246,11 +235,6 @@ def list_organizations(
     _current_user: User = Depends(require_role("admin", "broker")),
     tenant_id: str = Depends(get_tenant_id),
 ):
-    if entity_type and entity_type != "none" and entity_type not in ENTITY_TYPE_FILTERS:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"entity_type must be one of: {', '.join([*ENTITY_TYPE_FILTERS, 'none'])}",
-        )
     base = db.query(Organization).filter(Organization.tenant_id == tenant_id)
     if search:
         safe = escape_like(search)
@@ -261,18 +245,8 @@ def list_organizations(
         base = base.filter(or_(*clauses))
 
     # Counts for the filter chips, over the same search.
-    by_type = dict(
-        base.with_entities(Organization.entity_type, func.count(Organization.id)).group_by(Organization.entity_type).all()
-    )
-    type_counts = {"all": sum(by_type.values()), "none": by_type.get(None, 0)}
-    for key, types in ENTITY_TYPE_FILTERS.items():
-        type_counts[key] = sum(by_type.get(t, 0) for t in types)
-
-    query = base
-    if entity_type == "none":
-        query = query.filter(Organization.entity_type.is_(None))
-    elif entity_type:
-        query = query.filter(Organization.entity_type.in_(ENTITY_TYPE_FILTERS[entity_type]))
+    type_counts = entity_type_counts(base)
+    query = filter_entity_type(base, entity_type)
 
     total = query.count()
     items = (

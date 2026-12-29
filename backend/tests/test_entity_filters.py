@@ -48,3 +48,16 @@ def test_entity_type_filters_and_counts():
         assert filtered == ["Smith Family Trust"]
         assert data["type_counts"]["all"] == 3 and data["type_counts"]["partnership"] == 1
         assert tc.get("/api/organizations", params={"entity_type": "llc"}, headers=h).status_code == 400
+
+        # The search bar sorts its entities the same way.
+        def found(**params):
+            data = tc.get("/api/search", params={"q": "acme", **params}, headers=h).json()
+            return sorted((o["name"], o["entity_type"]) for o in data["organizations"]), data["entity_type_counts"]
+
+        both = [("Acme Pty Ltd", "company"), ("Acme Trustee Pty Ltd", "trustee")]
+        everything, counts = found()
+        assert everything == both and (counts["all"], counts["company"], counts["trust"]) == (2, 2, 0)
+        assert found(entity_type="company")[0] == both
+        assert found(entity_type="trust") == ([], counts)
+        assert found(q="smith", entity_type="partnership")[0] == [("Smith & Jones", "partnership")]
+        assert tc.get("/api/search", params={"q": "acme", "entity_type": "llc"}, headers=h).status_code == 400

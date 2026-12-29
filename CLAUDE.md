@@ -35,6 +35,7 @@ npm run lint
 ### Backend layout (`backend/app/`)
 - `main.py` — app assembly only: middleware stack, router registration, health endpoints, APScheduler startup. It never touches the schema.
 - `startup.py` — what runs at boot: pending migrations, encryption-key sweep, super-admin bootstrap, housekeeping purges. `migrate.py` — the migration entrypoint. `observability.py` — Sentry (inert without `SENTRY_DSN`).
+- `logging_setup.py` — the log format, per-request context (request id, tenant, user) and secret redaction, shared with Sentry. A new route with a token in its path needs a pattern in `_REDACTIONS`.
 - `routers/` — one file per resource; `models/` — SQLAlchemy; `schemas/` — Pydantic; `services/` — email, OCR, LLM analysis, encryption, S3, search cache, etc.; `middleware/` — tenant, auth, CSRF, rate-limit, security headers.
 
 ### Schema migrations (Alembic)

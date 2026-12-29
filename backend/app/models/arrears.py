@@ -49,6 +49,11 @@ class ArrearsRecord(TenantScoped, Base):
         String(36), ForeignKey("loan_applications.id"), nullable=True
     )
 
+    # The loan on the commitment schedule this is about, when the desk chose it.
+    # Empty = matched on read (services/schedule_arrears.py). No FK: a schedule
+    # line can be removed, and the record then goes back to being matched.
+    schedule_line_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+
     # Lender: picked from the lender book where possible, but the name is always
     # stored so the record survives a lender row being renamed or deleted.
     lender_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("lenders.id"), nullable=True)
@@ -74,11 +79,19 @@ class ArrearsRecord(TenantScoped, Base):
     # Total currently overdue. Optional — some lender reports quote only a day count.
     arrears_amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(12, 2), nullable=True)
 
+    # Repayments missed, as the lender reports it. Empty = estimated from the
+    # amount overdue or the dates (services/arrears.py missed_payments).
+    payments_missed: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+
     # Drives days_in_arrears and the ageing bucket; both recompute daily.
     in_arrears_since: Mapped[date] = mapped_column(Date, index=True, nullable=False)
 
     resolved: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # When someone marked it resolved. ``rectified_on`` is the day the client
+    # actually caught up, chosen by the desk and never assumed; the day count
+    # stops there. Empty on records resolved before it was asked for.
     resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    rectified_on: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     resolved_by_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("users.id"), nullable=True)
 
     proof_of_payment_received: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)

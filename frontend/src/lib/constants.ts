@@ -1,6 +1,6 @@
 import React from 'react';
 import { ACN_BEARING_ENTITY_TYPES } from './acn';
-import type { AnalysisStatus, ApplicationStatus, DocType, EntityType, LenderSubmissionStatus, LoanCategory, LoanType, OcrStatus, QuoteSheetStatus, TaskPriority, TaskStatus, TrustPartyKind, TrustPartyRole, TrustType, UserRole } from '../types';
+import type { AnalysisStatus, ApplicationStatus, DocType, EntityType, EntityTypeFilterValue, LenderSubmissionStatus, LoanCategory, LoanType, OcrStatus, QuoteSheetStatus, TaskPriority, TaskStatus, TrustPartyKind, TrustPartyRole, TrustType, UserRole } from '../types';
 
 export const STATUS_BADGE: Record<ApplicationStatus, string> = {
   draft: '',
@@ -351,6 +351,21 @@ export const ENTITY_TYPES: { value: EntityType; label: string; description: stri
   { value: 'sole_trader', label: 'Sole Trader', description: 'Individual trading under an ABN' },
 ];
 
+// The type filters on the Entities list and in the search bar. Companies include
+// corporate trustees; "Not set" finds entities whose structure was never picked.
+// Backend copy at backend/app/services/entity_filters.py — keep in sync.
+export const ENTITY_TYPE_FILTERS: { value: EntityTypeFilterValue; label: string }[] = [
+  { value: '', label: 'All' },
+  { value: 'sole_trader', label: 'Sole traders' },
+  { value: 'company', label: 'Companies' },
+  { value: 'trust', label: 'Trusts' },
+  { value: 'partnership', label: 'Partnerships' },
+  { value: 'none', label: 'Not set' },
+];
+
+export const entityTypeFilterLabel = (value: EntityTypeFilterValue) =>
+  ENTITY_TYPE_FILTERS.find((f) => f.value === value)?.label.toLowerCase();
+
 // Entity types whose ABN is issued against an ACN, so an ACN applies. A trust,
 // partnership or sole trader has none — though a trust may still record its
 // corporate trustee's ACN. Defined once in lib/acn.ts; backend copy at
@@ -584,3 +599,6 @@ export const LENDER_MAILBOXES = [
 ] as const;
 
 export type LenderMailboxKey = (typeof LENDER_MAILBOXES)[number]['key'];
+
+/** The brokerage, wherever a loan is marked as arranged by us or by someone else. */
+export const BROKERAGE_NAME = 'Xpress Finance';

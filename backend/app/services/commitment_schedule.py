@@ -41,11 +41,13 @@ from app.models.lending_history_entry import LendingHistoryEntry, RepaymentFrequ
 from app.models.loan_application import APPLICANT_TYPE_COMPANY, ApplicationStatus, LoanApplication
 from app.models.settled_deal_snapshot import SettledDealParty, SettledDealSnapshot
 from app.models.tenant import Tenant
+from app.models.user import User
 from app.services.lending_guarantors import guarantor_refs
 from app.services.lender_pricing import latest_for_application
 from app.services.loan_category import application_asset_details
 from app.services import asset_release
 from app.services import contract_registry as registry
+from app.services import schedule_arrears
 from app.services.vin import application_identifier
 
 # key, label, kind, picker group, shown by default. Kind drives formatting in
@@ -76,8 +78,20 @@ COLUMNS: list[dict] = [
     {"key": "asset_price_ex_gst", "label": "Asset price ex GST", "kind": "money", "group": "ppsr", "default": False},
     {"key": "gst_claimed", "label": "GST claimed", "kind": "money", "group": "ppsr", "default": False},
     {"key": "tax_invoice_date", "label": "Tax invoice date", "kind": "date", "group": "ppsr", "default": False},
+    # From the arrears book (services/schedule_arrears.py). A schedule goes to
+    # lenders, so these are in a download only when it is asked for.
+    {"key": "payments_missed", "label": "Payments missed", "kind": "text", "group": "arrears", "default": False, "download": "arrears"},
+    {"key": "arrears_amount", "label": "Amount overdue", "kind": "money", "group": "arrears", "default": False, "download": "arrears"},
+    {"key": "days_in_arrears", "label": "Days in arrears", "kind": "int", "group": "arrears", "default": False, "download": "arrears"},
+    {"key": "in_arrears_since", "label": "In arrears since", "kind": "date", "group": "arrears", "default": False, "download": "arrears"},
+    {"key": "rectified_on", "label": "Rectified date", "kind": "date", "group": "arrears", "default": False, "download": "arrears"},
+    {"key": "arrears_status", "label": "Arrears status", "kind": "text", "group": "arrears", "default": False, "download": "arrears"},
+    # The partner credited with the deal. On screen only. What they were paid is
+    # the private ledger's and is never in this payload (routers/ledger.py).
+    {"key": "referrer_name", "label": "Referrer", "kind": "text", "group": "referrer", "default": True, "download": "never"},
 ]
 COLUMN_KEYS = [c["key"] for c in COLUMNS]
+_DOWNLOAD_RULE = {c["key"]: c.get("download", "always") for c in COLUMNS}
 
 # The two ways the desk reads the same lines, from the two sheets of its
 # "business commitment Schedule.xlsx": the loan-by-loan commitment schedule, and
@@ -96,11 +110,12 @@ VIEWS: dict[str, dict] = {
             "sr", "ppsr_charge_number", "ppsr_change_number", "ppsr_organisation_identifier",
             "settled_date", "end_date", "asset_description", "vin", "lender_name",
             "monthly_repayment", "asset_price_ex_gst", "gst_claimed", "amount", "tax_invoice_date",
+            "payments_missed", "arrears_amount", "days_in_arrears", "rectified_on", "arrears_status",
         ],
     },
 }
 DEFAULT_VIEW = "schedule"
-_TOTALLED = ("amount", "monthly_repayment", "balloon")
+_TOTALLED = ("amount", "monthly_repayment", "balloon", "arrears_amount")
 
 # Fields the desk may edit on a line, ours or other.
 EDITABLE_FIELDS = (
@@ -343,6 +358,21 @@ def _row(entry: LendingHistoryEntry, sr: int) -> dict:
     }
 
 
+def _referrer_names(db: Session, entries: Iterable[LendingHistoryEntry]) -> dict[str, str]:
+    """The referrer credited with each line's application, by application id —
+    from the settlement snapshot once the application itself has been purged."""
+    ids = {e.application_id for e in entries if e.application_id}
+    if not ids:
+        return {}
+    credited = dict(db.query(LoanApplication.id, LoanApplication.referrer_id).filter(LoanApplication.id.in_(ids)))
+    gone = ids - set(credited)
+    if gone:
+        credited.update(db.query(SettledDealSnapshot.application_id, SettledDealSnapshot.referrer_id)
+                        .filter(SettledDealSnapshot.application_id.in_(gone)).all())
+    names = dict(db.query(User.id, User.full_name).filter(User.id.in_({u for u in credited.values() if u})))
+    return {app_id: names[uid] for app_id, uid in credited.items() if uid in names}
+
+
 def _totals(rows: Iterable[dict]) -> dict:
     rows = list(rows)
     totals = {k: round(sum(r[k] or 0 for r in rows), 2) for k in _TOTALLED}
@@ -368,13 +398,23 @@ def build(db: Session, holder, tenant_id: str) -> dict:
     ours = [e for e in active if e.is_ours]
     other = [e for e in active if not e.is_ours]
     duplicates = registry.duplicate_index(db, tenant_id)
+    referrers = _referrer_names(db, entries)
+    arrears_by_line, loose = schedule_arrears.tie(db, tenant_id)
+
+    def full_row(e: LendingHistoryEntry, sr: int) -> dict:
+        return {
+            **_row(e, sr),
+            "referrer_name": referrers.get(e.application_id or ""),
+            **schedule_arrears.row_fields(e, arrears_by_line.get(e.id, [])),
+        }
+
     sections = []
     # The split is the point of the schedule: what we arranged against what
     # someone else did (another broker, or the lender direct — never named).
     for key, title, group in (("ours", f"Loans by {arranger}", ours), ("other", "Loans by other brokers / direct", other)):
         rows = []
         for i, e in enumerate(group):
-            row = _row(e, i + 1)
+            row = full_row(e, i + 1)
             row["duplicates"] = [registry.describe(o, m) for o, m in duplicates.get(e.id, [])]
             rows.append(row)
         sections.append({"key": key, "title": title, "rows": rows, "totals": _totals(rows)})
@@ -387,7 +427,7 @@ def build(db: Session, holder, tenant_id: str) -> dict:
     } if successor_ids else {}
 
     def closed_row(e: LendingHistoryEntry, sr: int) -> dict:
-        row = _row(e, sr)
+        row = full_row(e, sr)
         row["duplicates"] = []
         successor = successors.get(e.superseded_by_id) if e.superseded_by_id else None
         row["closure"] = {
@@ -426,6 +466,11 @@ def build(db: Session, holder, tenant_id: str) -> dict:
         "closed_sections": closed_sections,
         "closure_statuses": [{"value": k, "label": v} for k, v in registry.CLOSURE_STATUSES.items()],
         "totals": _totals(all_rows),
+        # This holder's arrears records that couldn't be placed on a loan.
+        "arrears_untied": [
+            schedule_arrears.describe(r) for r in loose
+            if holder.id in (r.contact_id, r.organization_id)
+        ],
     }
 
 
@@ -436,11 +481,12 @@ def parse_view(value: Optional[str]) -> str:
     return view
 
 
-def parse_columns(value: Optional[str], view: str = DEFAULT_VIEW) -> list[str]:
-    """The requested columns in the order asked for (a view orders its own)."""
+def parse_columns(value: Optional[str], view: str = DEFAULT_VIEW, include_arrears: bool = False) -> list[str]:
+    """The requested columns for a download, in the order asked for (a view
+    orders its own). On-screen-only columns are dropped whoever asks for them."""
+    known = {k for k, rule in _DOWNLOAD_RULE.items() if rule == "always" or (rule == "arrears" and include_arrears)}
     if not value:
-        return list(VIEWS[view]["columns"])
-    known = set(COLUMN_KEYS)
+        return [k for k in VIEWS[view]["columns"] if k in known]
     keys = list(dict.fromkeys(k.strip() for k in value.split(",") if k.strip() in known))
     if not keys:
         raise HTTPException(status_code=400, detail="Choose at least one column")

@@ -3,9 +3,10 @@ import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import api from '../api/client';
 import { useAuth } from '../hooks/useAuth';
-import { DOC_TYPE_LABELS, STATUS_BADGE, ROLE_BADGE } from '../lib/constants';
+import EntityTypeFilter from './EntityTypeFilter';
+import { DOC_TYPE_LABELS, ENTITY_TYPE_CONFIG, STATUS_BADGE, ROLE_BADGE, entityTypeFilterLabel } from '../lib/constants';
 import { formatDate } from '../lib/utils';
-import type { GlobalSearchResponse } from '../types';
+import type { EntityTypeFilterValue, GlobalSearchResponse } from '../types';
 import { BuildingOfficeIcon, DocumentTextIcon, MagnifyingGlassIcon, UserIcon, XMarkIcon } from '@heroicons/react/24/outline';
 
 export default function GlobalSearch() {
@@ -16,6 +17,9 @@ export default function GlobalSearch() {
   const [results, setResults] = useState<GlobalSearchResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(0);
+  // Picking an entity type narrows the results to entities of that type.
+  const [entityType, setEntityType] = useState<EntityTypeFilterValue>('');
+  const latestSearch = useRef(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout>>(null);
 
@@ -43,33 +47,40 @@ export default function GlobalSearch() {
       setQuery('');
       setResults(null);
       setSelectedIndex(0);
+      setEntityType('');
     }
   }, [open]);
 
   // Debounced search
-  const doSearch = useCallback(async (q: string) => {
+  const doSearch = useCallback(async (q: string, type: EntityTypeFilterValue) => {
+    // A slow answer to an earlier search must not replace a newer one.
+    const search = ++latestSearch.current;
     if (q.length < 2) {
       setResults(null);
+      setEntityType('');
       setLoading(false);
       return;
     }
     setLoading(true);
     try {
-      const { data } = await api.get<GlobalSearchResponse>('/search', { params: { q, limit: 10 } });
-      setResults(data);
+      const { data } = await api.get<GlobalSearchResponse>('/search', {
+        params: type ? { q, limit: 25, entity_type: type } : { q, limit: 10 },
+      });
+      if (search !== latestSearch.current) return;
+      setResults(type ? { ...data, applications: [], contacts: [], users: [], documents: [] } : data);
       setSelectedIndex(0);
     } catch {
-      setResults(null);
+      if (search === latestSearch.current) setResults(null);
     } finally {
-      setLoading(false);
+      if (search === latestSearch.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => doSearch(query), 300);
+    debounceRef.current = setTimeout(() => doSearch(query, entityType), 300);
     return () => { if (debounceRef.current) clearTimeout(debounceRef.current); };
-  }, [query, doSearch]);
+  }, [query, entityType, doSearch]);
 
   const flatItems = useMemo(() => {
     const items: { type: 'application' | 'user' | 'contact' | 'organization' | 'document'; id: string; appId?: string }[] = [];
@@ -161,6 +172,17 @@ export default function GlobalSearch() {
               ESC
             </kbd>
           </div>
+          {results && query.length >= 2 && ((results.entity_type_counts?.all ?? 0) > 0 || entityType) && (
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 px-5 pb-3">
+              <span className="text-[12px] font-medium text-muted-foreground">Entities</span>
+              <EntityTypeFilter
+                onlyFound
+                value={entityType}
+                counts={results.entity_type_counts ?? {}}
+                onChange={(type) => { setEntityType(type); inputRef.current?.focus(); }}
+              />
+            </div>
+          )}
           <div className="mx-5 border-b border-border" />
         </div>
 
@@ -176,7 +198,7 @@ export default function GlobalSearch() {
             </div>
           ) : results && flatItems.length === 0 ? (
             <div className="py-10 text-center">
-              <p className="text-[13px] text-muted-foreground">No results for "{query}"</p>
+              <p className="text-[13px] text-muted-foreground">{entityType ? entityType === 'none' ? `No entities without a type match “${query}”` : `No ${entityTypeFilterLabel(entityType)} match “${query}”` : `No results for "${query}"`}</p>
             </div>
           ) : results ? (
             <div className="py-2">
@@ -278,6 +300,11 @@ export default function GlobalSearch() {
                             {[o.abn && `ABN ${o.abn}`, o.industry].filter(Boolean).join(' · ') || 'Entity'}
                           </p>
                         </div>
+                        {o.entity_type && ENTITY_TYPE_CONFIG[o.entity_type] && (
+                          <span className={`shrink-0 rounded-md px-2 py-0.5 text-[11px] font-medium ${ENTITY_TYPE_CONFIG[o.entity_type].className}`}>
+                            {ENTITY_TYPE_CONFIG[o.entity_type].label}
+                          </span>
+                        )}
                       </button>
                     );
                   })}

@@ -459,6 +459,9 @@ export default function CompanyDetail() {
 
   // Bumped after "Refresh from ABR" so the ABN history card re-reads too.
   const [abnHistoryKey, setAbnHistoryKey] = useState(0);
+  // The commitment schedule shows the arrears book's records: each reloads when the other changes one.
+  const [scheduleKey, setScheduleKey] = useState(0);
+  const [arrearsKey, setArrearsKey] = useState(0);
 
   const handleAbrRefresh = async () => {
     if (!company) return;
@@ -794,10 +797,10 @@ export default function CompanyDetail() {
       </Card>
 
       <ClawbackHistory key={`cb-${company.id}`} organizationId={company.id} />
-      <CommitmentScheduleSection key={`cs-${company.id}`} holderType="organization" holderId={company.id} />
+      <CommitmentScheduleSection key={`cs-${company.id}`} holderType="organization" holderId={company.id} refreshKey={scheduleKey} onArrearsChanged={() => setArrearsKey((k) => k + 1)} />
       {/* Who guarantees this entity's loans (or signs for it as a guarantor). */}
       <EntityGuarantorsChart key={`eg-${company.id}`} organizationId={company.id} />
-      <ArrearsSection organization={{ id: company.id, name: company.name }} />
+      <ArrearsSection organization={{ id: company.id, name: company.name }} refreshKey={arrearsKey} onChanged={() => setScheduleKey((k) => k + 1)} />
 
       {editing && (
         <EditCompanyModal

@@ -137,6 +137,12 @@ export const formatStamp = (iso: string) =>
     minute: '2-digit',
   });
 
+/** Repayments missed, marked when it is our estimate rather than the lender's count. */
+export const missedText = (r: Pick<ArrearsRecord, 'payments_missed' | 'payments_missed_estimate'>): string | null =>
+  r.payments_missed != null
+    ? String(r.payments_missed)
+    : r.payments_missed_estimate != null ? `${r.payments_missed_estimate} (est.)` : null;
+
 /** Spreadsheet export of arrears records — amounts and dates stay raw so
  *  Excel/Sheets can compute on them. */
 export function arrearsToCsv(records: ArrearsRecord[]): string {
@@ -146,16 +152,16 @@ export function arrearsToCsv(records: ArrearsRecord[]): string {
   };
   const rows: unknown[][] = [[
     'Entity', 'Client', 'Lenders', 'Loan type', 'Contract no.', 'VIN',
-    'Repayment', 'Frequency', 'Arrears amount', 'Days in arrears', 'Bucket',
-    'In arrears since', 'Resolved', 'Proof of payment', 'Notes',
+    'Repayment', 'Frequency', 'Arrears amount', 'Payments missed', 'Days in arrears', 'Bucket',
+    'In arrears since', 'Resolved', 'Rectified date', 'Proof of payment', 'Notes',
   ]];
   for (const r of records) {
     rows.push([
       r.organization_name, r.contact_name, lenderNames(r), fileTypeLabel(r.file_type),
       r.contract_number, r.vin,
-      r.repayment_amount, r.repayment_frequency, r.arrears_amount,
+      r.repayment_amount, r.repayment_frequency, r.arrears_amount, missedText(r),
       r.days_in_arrears, bucketLabel(r.bucket), r.in_arrears_since,
-      r.resolved ? 'Yes' : 'No', r.proof_of_payment_received ? 'Yes' : 'No', r.notes,
+      r.resolved ? 'Yes' : 'No', r.rectified_on, r.proof_of_payment_received ? 'Yes' : 'No', r.notes,
     ]);
   }
   return rows.map((row) => row.map(esc).join(',')).join('\r\n');
@@ -185,6 +191,7 @@ export function saveBlob(blob: Blob, filename: string): void {
 }
 
 export const EVENT_LABELS: Record<string, string> = {
+  loan_tied: 'Loan',
   created: 'Record created',
   updated: 'Details updated',
   resolved: 'Resolved',
